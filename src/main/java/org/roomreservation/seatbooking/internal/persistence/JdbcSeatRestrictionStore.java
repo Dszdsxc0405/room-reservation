@@ -4,6 +4,7 @@ import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.util.Objects;
+import java.util.Optional;
 import org.springframework.jdbc.core.JdbcTemplate;
 
 /** M1 persistence for restrictions with a continuous time range. Call inside the business transaction. */
@@ -66,14 +67,21 @@ final class JdbcSeatRestrictionStore {
         return sameIntent ? InsertResult.REPLAY : InsertResult.SOURCE_CONFLICT;
     }
 
-    boolean release(Source source, Target target, Instant at) {
+    Optional<Instant> release(Source source, Target target, Instant at) {
         lockTarget(target);
-        return jdbc.update("""
+        jdbc.update("""
                 UPDATE m1_seat_restriction SET released_at = ?
                 WHERE source_type = ? AND source_id = ? AND room_id = ?
                   AND seat_id IS NOT DISTINCT FROM CAST(? AS text) AND released_at IS NULL
                 """, utc(at), source.type().name(), source.id(),
-                target.roomId(), target.seatId()) == 1;
+                target.roomId(), target.seatId());
+        return jdbc.query("""
+                SELECT released_at FROM m1_seat_restriction
+                WHERE source_type = ? AND source_id = ? AND room_id = ?
+                  AND seat_id IS NOT DISTINCT FROM CAST(? AS text)
+                """, (row, index) -> row.getObject("released_at", OffsetDateTime.class).toInstant(),
+                source.type().name(), source.id(), target.roomId(), target.seatId())
+                .stream().findFirst();
     }
 
     private static OffsetDateTime utc(Instant instant) {

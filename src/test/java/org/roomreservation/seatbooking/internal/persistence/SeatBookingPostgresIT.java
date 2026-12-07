@@ -178,8 +178,8 @@ class SeatBookingPostgresIT {
         });
         assertTrue(bookings.search(student, WINDOW, false).isEmpty());
         transactions.executeWithoutResult(status -> {
-            assertFalse(restrictions.release(approval, seatTarget, NOW));
-            assertTrue(restrictions.release(approval, roomTarget, NOW));
+            assertEquals(Optional.empty(), restrictions.release(approval, seatTarget, NOW));
+            assertEquals(Optional.of(NOW), restrictions.release(approval, roomTarget, NOW));
             assertEquals(InsertResult.REPLAY,
                     restrictions.insert(approval, roomTarget, WINDOW.start(), WINDOW.end(), NOW));
             assertEquals(InsertResult.SOURCE_CONFLICT,
@@ -188,10 +188,27 @@ class SeatBookingPostgresIT {
             assertEquals(InsertResult.SOURCE_CONFLICT,
                     restrictions.insert(repair, roomTarget, null, null, NOW.plusSeconds(1)));
         });
+        String firstReleaseVersion = approvalRowVersion();
+        Instant retryAt = NOW.plusSeconds(1);
+        transactions.executeWithoutResult(status -> {
+            assertEquals(Optional.of(NOW), restrictions.release(approval, roomTarget, retryAt));
+            assertEquals(Optional.empty(), restrictions.release(approval, seatTarget, retryAt));
+            assertEquals(Optional.empty(), restrictions.release(repair, roomTarget, retryAt));
+            var unknown = new Source(SourceType.M2_APPROVAL, room + "-unknown");
+            assertEquals(Optional.empty(), restrictions.release(unknown, roomTarget, retryAt));
+        });
+        assertEquals(firstReleaseVersion, approvalRowVersion());
         assertEquals(List.of(new SeatAvailabilityFacts.Seat(room, "B", false)),
                 bookings.search(student, WINDOW, false));
         assertEquals(Rejection.OCCUPIED, assertThrows(BookingRejected.class,
                 () -> bookings.create(student, room, "A", WINDOW)).reason());
+    }
+
+    private String approvalRowVersion() {
+        return jdbc.queryForObject("""
+                SELECT xmin::text FROM m1_seat_restriction
+                WHERE source_type = 'M2_APPROVAL' AND source_id = ?
+                """, String.class, room);
     }
 
     private int tryBooking(String studentId, String seatId) {
