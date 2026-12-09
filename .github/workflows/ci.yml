@@ -39,6 +39,19 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
+      - name: Prepare Maven Wrapper
+        env:
+          MVNW_VERBOSE: 'true'
+        run: |
+          for attempt in 1 2 3; do
+            if ./mvnw --version; then
+              exit 0
+            fi
+            if [ "$attempt" -lt 3 ]; then
+              sleep "$((attempt * 10))"
+            fi
+          done
+          exit 1
       - name: Build and run backend tests
         run: ./mvnw -B -ntp -Pdb-integration -Dtest.database.name=rr_ci verify
 
