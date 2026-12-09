@@ -16,3 +16,9 @@
 - M1 的真实限制、取消与违约处置，M2 的真实整室处置，D 的正式授权与审计适配仍待接入。数据库测试使用真实 M3 存储和 D 通知入队，并替换尚无公开实现的端口。Web 入口待 API 契约确认。
 - 提供全部适配器后通过 `room-reservation.m3.enabled=true` 启用。缺少依赖时应保持关闭。复核迁移顺序时保留 M1/M2 的 V4 冲突记录，V6 为本分支候选编号。
 - 2026-12-08，成员 D（WANZHE2003）确认本次 M3 后端核心可以提交。跨模块联调仍待验收。
+
+## 2026-12-10 修复 PR #5 的 Maven 下载
+
+- 提交标题为「fix：修复 PR #5 的 Maven 下载限流问题」。上次 CI 从 Maven Central 下载安装包时连续收到 HTTP 429。Wrapper 改用 Apache 官方归档，并校验 Maven 3.9.16 安装包的 SHA-256。
+- Windows 和 Git Bash 的 Wrapper 均在空缓存下成功下载并启动。Java 21 和独立 PostgreSQL 空库完成 5 个迁移；配置站内通知测试库后运行 Maven 的 db-integration 验证，21 项常规测试和 22 项集成测试全部通过，零跳过。
+- 成员 D（WANZHE2003）授权检查通过后提交至现有 PR。远端 CI 和非作者评审由 PR 单独记录。
