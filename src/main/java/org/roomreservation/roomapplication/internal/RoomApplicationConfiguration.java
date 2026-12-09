@@ -114,8 +114,8 @@ class RoomApplicationConfiguration {
         Seats m2DemoSeats(JdbcTemplate jdbc) {
             return new Seats() {
                 @Override
-                public void lockRoom(String roomId) {
-                    jdbc.query("SELECT pg_advisory_xact_lock(202606, hashtext(?))", rs -> {}, roomId);
+jdbc.update("INSERT INTO m1_room_coord_lock (room_id) VALUES (?) ON CONFLICT DO NOTHING", roomId);
+jdbc.queryForObject("SELECT room_id FROM m1_room_coord_lock WHERE room_id = ? FOR UPDATE", String.class, roomId);
                 }
 
                 @Override
