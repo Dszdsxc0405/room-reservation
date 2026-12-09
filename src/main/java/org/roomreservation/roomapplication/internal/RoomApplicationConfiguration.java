@@ -17,6 +17,7 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.Profile;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.roomreservation.seatbooking.RoomBookingLock;
 import org.springframework.scheduling.annotation.EnableScheduling;
 import org.springframework.scheduling.annotation.Scheduled;
 
@@ -111,11 +112,11 @@ class RoomApplicationConfiguration {
         }
 
         @Bean
-        Seats m2DemoSeats(JdbcTemplate jdbc) {
+        Seats m2DemoSeats(RoomBookingLock locks) {
             return new Seats() {
                 @Override
-jdbc.update("INSERT INTO m1_room_coord_lock (room_id) VALUES (?) ON CONFLICT DO NOTHING", roomId);
-jdbc.queryForObject("SELECT room_id FROM m1_room_coord_lock WHERE room_id = ? FOR UPDATE", String.class, roomId);
+                public void lockRoom(String roomId) {
+                    locks.roomExclusive(roomId);
                 }
 
                 @Override

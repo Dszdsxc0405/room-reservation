@@ -6,9 +6,12 @@ import static org.roomreservation.roomapplication.RoomApplications.State.*;
 import java.time.*;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.function.Supplier;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -17,6 +20,10 @@ import org.roomreservation.platform.InAppNoticePort;
 import org.roomreservation.roomapplication.RoomApplications;
 import org.roomreservation.roomapplication.RoomApplications.*;
 import org.roomreservation.roomapplication.RoomApplicationDependencies.*;
+import org.roomreservation.seatbooking.internal.application.SeatAvailabilityFacts;
+import org.roomreservation.seatbooking.internal.application.SeatBookingWindow;
+import org.roomreservation.seatbooking.internal.persistence.BookingCoordinationLocks;
+import org.roomreservation.seatbooking.internal.persistence.JdbcSeatBookings;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -177,6 +184,56 @@ class RoomApplicationIT {
     }
 
     @Test
+    void finalApprovalWaitsForConcurrentM1BookingInTheSameRoom() throws Exception {
+        var slot = slot("demo-campus");
+        var id = submit(slot).id();
+        firstReview(id);
+        String student = UUID.randomUUID().toString();
+        var bookingHasLock = new CountDownLatch(1);
+        var finishBooking = new CountDownLatch(1);
+        var approvalStarted = new CountDownLatch(1);
+        var facts = new SeatAvailabilityFacts() {
+            @Override public Policy policyForStudent(String studentId, Instant at) {
+                return new Policy(SCHOOL, 4);
+            }
+
+            @Override public List<Seat> eligibleSeats(String studentId, Instant start, Instant end, Instant at) {
+                return List.of(new Seat(slot.roomId(), "integration-seat", false));
+            }
+
+            @Override
+            public LockedSeatFacts lockSeatFacts(String studentId, String roomId, String seatId,
+                                                Instant start, Instant end) {
+                bookingHasLock.countDown();
+                await(finishBooking);
+                return at -> Optional.of(policyForStudent(studentId, at));
+            }
+        };
+        var bookings = new JdbcSeatBookings(jdbc, transactions, new BookingCoordinationLocks(jdbc), facts, clock);
+        try (var executor = Executors.newFixedThreadPool(2)) {
+            var booking = executor.submit(() -> bookings.create(student, slot.roomId(), "integration-seat",
+                    new SeatBookingWindow(slot.start(), slot.end())));
+            try {
+                await(bookingHasLock);
+                var approval = executor.submit(() -> {
+                    approvalStarted.countDown();
+                    return finalReview(id);
+                });
+                await(approvalStarted);
+                assertThrows(TimeoutException.class, () -> approval.get(300, TimeUnit.MILLISECONDS));
+                finishBooking.countDown();
+                assertNotNull(booking.get(10, TimeUnit.SECONDS));
+                assertEquals(APPROVED, approval.get(10, TimeUnit.SECONDS).state());
+            } finally {
+                finishBooking.countDown();
+            }
+        } finally {
+            jdbc.update("DELETE FROM m1_booking WHERE student_id = ?", student);
+            jdbc.update("DELETE FROM m1_student_coord_lock WHERE student_id = ?", student);
+        }
+    }
+
+    @Test
     void failingSeatAdapterRollsBackAndDisruptionRetryReusesTheOriginalResult() {
         var slot = slot("demo-campus");
         UUID id = submit(slot).id();
@@ -228,6 +285,15 @@ class RoomApplicationIT {
         var id = UUID.randomUUID();
         ids.add(id);
         return id;
+    }
+
+    private static void await(CountDownLatch latch) {
+        try {
+            assertTrue(latch.await(10, TimeUnit.SECONDS), "Concurrent operation did not reach its checkpoint");
+        } catch (InterruptedException failure) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException(failure);
+        }
     }
 
     private Slot slot(String room) {
