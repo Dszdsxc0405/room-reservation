@@ -2,11 +2,14 @@
 
 > 本文只追踪实现与验证，不重写业务规则。业务结果以[需求基线 V1](business/07_需求基线_V1.md)、[业务决策记录](business/08_业务决策记录_V1.md)及各 BP/AC 为准；[领域词典](domain.md)和[模块规则](README.md)帮助开发者理解术语与边界。
 
-BP-02 的签到与超时状态转换已有单元测试，尚无数据库适配、定时入口及跨模块联调，因此仍为“开发中”。其他 AC 尚未开发。后续填入可复查的测试或人工验收证据；未完成条目保留在表中。
+BP-02 的签到与超时状态转换已有单元测试，尚无数据库适配、定时入口及跨模块联调，因此仍为“开发中”。BP-01 的成员 A 任务正在补齐预约与限制来源；各项仍须按下表补齐接线和验收。后续填入可复查的测试或人工验收证据；未完成条目保留在表中。
 
 | 流程与 AC | 实现 | 验证证据 | 状态 |
 |---|---|---|---|
-| [BP-01](business/00_BP-01_查询并预约_V1.md)：AC-01～06、24～28、35 | — | — | 未开发 |
+| [BP-01](business/00_BP-01_查询并预约_V1.md)：AC-01～03、06、24/25/27/35 | [预约查询和写入核心](../src/main/java/org/roomreservation/seatbooking/internal/persistence/JdbcSeatBookings.java)；D 权威事实与 Web 入口待接入 | [时段单测](../src/test/java/org/roomreservation/seatbooking/internal/application/SeatBookingWindowTest.java)、[PostgreSQL 预约测试](../src/test/java/org/roomreservation/seatbooking/internal/persistence/SeatBookingPostgresIT.java)；[验证记录](task-reports/2026-11-23-M1-A-座位预约.md) | 开发中 |
+| [BP-01](business/00_BP-01_查询并预约_V1.md)：AC-04/28 | [限制来源存储](../src/main/java/org/roomreservation/seatbooking/internal/persistence/JdbcSeatRestrictionStore.java)与预约侧重验；M2/M3/D 来源命令、取消及通知待接入 | [PostgreSQL 组合来源解除测试](../src/test/java/org/roomreservation/seatbooking/internal/persistence/SeatBookingPostgresIT.java)覆盖解除重试返回首次持久化时间、未重写限制行、来源与目标匹配及预约侧行为；本轮 PostgreSQL 回归通过，真实模块联调待执行 | 开发中 |
+| [BP-01](business/00_BP-01_查询并预约_V1.md)：AC-26 | 待接入 M2 待审与终审流程、冲突预约取消和通知 | 尚无可复查的 AC-26 证据 | 未开发 |
+| [BP-01](business/00_BP-01_查询并预约_V1.md)：AC-05 | 由成员 B 负责历史再订 | — | 未开发 |
 | [BP-02](business/01_BP-02_签到提醒与未签到处置_V1.md)：AC-09/10/30/32 | [签到与超时核心](../src/main/java/org/roomreservation/seatbooking/internal/application/BookingLifecycle.java)；数据库与 D 接口待接入 | [9 项 M1 单元测试](../src/test/java/org/roomreservation/seatbooking/internal/application/BookingLifecycleTest.java)；`./mvnw -B -ntp verify`（2026-11-20，包迁移后重跑） | 开发中 |
 | [BP-02](business/01_BP-02_签到提醒与未签到处置_V1.md)：AC-07/08/31/33/34 | — | — | 未开发 |
 | [BP-03](business/02_BP-03_空间与座位维护_V1.md)：AC-11～14 | — | — | 未开发 |
