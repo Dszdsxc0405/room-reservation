@@ -115,6 +115,23 @@ class RoomApplicationIT {
     }
 
     @Test
+    void pendingQueuesShowUnavailableSeatsAtBothReviewStages() {
+        UUID id = id();
+        Instant start = LocalDate.now(SCHOOL).plusDays(1).atTime(10, 0).atZone(SCHOOL).toInstant();
+        var slot = new Slot("demo-seat-repair", start, start.plus(Duration.ofHours(2)));
+        applications.submit(id, STUDENT, slot, "学习讨论");
+
+        var roomPending = applications.pendingForRoom(slot.roomId(), ROOM_ADMIN, ROOM_REVIEW).stream()
+                .filter(item -> item.id().equals(id)).findFirst().orElseThrow();
+        assertEquals(List.of("demo-seat-01"), roomPending.unavailableSeats());
+
+        applications.review(id, ROOM_ADMIN, ROOM_REVIEW, true);
+        var systemPending = applications.pendingForRoom(slot.roomId(), SYSTEM_ADMIN, SYSTEM_REVIEW).stream()
+                .filter(item -> item.id().equals(id)).findFirst().orElseThrow();
+        assertEquals(List.of("demo-seat-01"), systemPending.unavailableSeats());
+    }
+
+    @Test
     void rejectsIneligibleOrInvalidSubmissionsAndRechecksCurrentPolicy() {
         var slot = slot("demo-dept");
         assertThrows(SecurityException.class, () -> tx(() -> service.submit(id(), "demo-other-student", slot, "用途")));
