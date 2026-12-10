@@ -1,11 +1,16 @@
 package org.roomreservation.seatbooking.internal.persistence;
 
 import java.util.Objects;
+import org.roomreservation.seatbooking.RoomBookingLock;
+import org.springframework.context.annotation.Lazy;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.stereotype.Component;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 /** PostgreSQL coordination rows used before business rows in a single local transaction. */
-public final class BookingCoordinationLocks {
+@Component
+@Lazy
+public final class BookingCoordinationLocks implements RoomBookingLock {
     private final JdbcTemplate jdbc;
 
     public BookingCoordinationLocks(JdbcTemplate jdbc) {
@@ -19,6 +24,7 @@ public final class BookingCoordinationLocks {
                 String.class, roomId);
     }
 
+    @Override
     public void roomExclusive(String roomId) {
         requireTransaction();
         jdbc.update("INSERT INTO m1_room_coord_lock (room_id) VALUES (?) ON CONFLICT DO NOTHING", roomId);

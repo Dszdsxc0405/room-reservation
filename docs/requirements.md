@@ -14,7 +14,7 @@ BP-02 的签到与超时状态转换已有单元测试，尚无数据库适配�
 | [BP-02](business/01_BP-02_签到提醒与未签到处置_V1.md)：AC-07/08/31/33/34 | — | — | 未开发 |
 | [BP-03](business/02_BP-03_空间与座位维护_V1.md)：AC-11～14 | — | — | 未开发 |
 | [BP-05](business/04_BP-05_系统配置与权限_V1.md)：AC-15～16、36 | — | — | 未开发 |
-| [BP-06](business/05_BP-06_整教室申请审批_V1.md)：AC-17～19、29 | — | — | 未开发 |
+| [BP-06](business/05_BP-06_整教室申请审批_V1.md)：AC-17～19、29 | [M2 后端服务](../src/main/java/org/roomreservation/roomapplication/RoomApplications.java)与 A、E、M3 模拟适配 | [PostgreSQL 集成测试](../src/test/java/org/roomreservation/roomapplication/internal/RoomApplicationIT.java)和[交接记录](task-reports/m2-room-application.md) | 开发中 |
 | [BP-07](business/06_BP-07_报修维修验收_V1.md)：AC-20 | 工单提交、按资源防重、查询、派单和进度历史 | [领域、PostgreSQL 测试与待联调项](task-reports/m3-bp07-work-orders.md) | 开发中 |
 | [BP-07](business/06_BP-07_报修维修验收_V1.md)：AC-21 | 事务内申请限制、教室申请处置和当前使用重验，实际 M1/M2/D 适配器待复核并接入 | [事务回滚、座位报修和保护使用场景](task-reports/m3-bp07-work-orders.md) | 开发中 |
 | [BP-07](business/06_BP-07_报修维修验收_V1.md)：AC-22 | 撤单、通过、退回重派及评价，按本单请求解除来源 | [领域与 PostgreSQL 测试](task-reports/m3-bp07-work-orders.md) | 开发中 |
