@@ -1,0 +1,71 @@
+name: Release to production
+
+# Manual only: the release owner checks the reviewed tag, its CI and the test deployment, then
+# starts this workflow. Required reviewers on the "production" environment add a second approval
+# where the GitHub plan supports it; otherwise the run record and the release note are the evidence.
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Reviewed version tag on main, e.g. v0.2.0
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  promote:
+    name: Promote the tested image to the version tag
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      sha: ${{ steps.resolve.outputs.sha }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Resolve the tag and require it on main
+        id: resolve
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "tag must look like v1.2.3"; exit 1; }
+          SHA=$(git rev-list -n 1 "refs/tags/$TAG")
+          git merge-base --is-ancestor "$SHA" origin/main || { echo "$TAG is not on main"; exit 1; }
+          echo "sha=$SHA" >> "$GITHUB_OUTPUT"
+      - name: Retag the image CI built for that commit (no rebuild)
+        env:
+          TAG: ${{ inputs.tag }}
+          SHA: ${{ steps.resolve.outputs.sha }}
+        run: |
+          REPO="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/room-reservation"
+          echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          for part in app web; do
+            docker buildx imagetools create -t "$REPO-$part:$TAG" "$REPO-$part:sha-$SHA"
+          done
+
+  deploy-prod:
+    name: Deploy to production (rr-prod)
+    needs: promote
+    runs-on: [self-hosted, linux, rr-deploy]
+    environment: production
+    concurrency:
+      group: rr-deploy-host
+      cancel-in-progress: false
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.tag }}
+          persist-credentials: false
+      - name: Back up, migrate and start the release
+        run: |
+          echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          export RR_IMAGE_REPO="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/room-reservation"
+          bash scripts/deploy/deploy.sh prod "${{ inputs.tag }}"

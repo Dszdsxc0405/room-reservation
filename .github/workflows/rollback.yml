@@ -1,0 +1,36 @@
+name: Roll back production
+
+# Restarts an earlier released image. Database migrations are not reversed: roll back only to a
+# version compatible with the current schema, or restore the pre-release backup by the documented
+# procedure (docs/ops/部署与发布.md) after a rehearsal.
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Earlier released tag to run again, e.g. v0.1.0
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  rollback:
+    runs-on: [self-hosted, linux, rr-deploy]
+    environment: production
+    concurrency:
+      group: rr-deploy-host
+      cancel-in-progress: false
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.tag }}
+          persist-credentials: false
+      - name: Start the earlier image
+        run: |
+          echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          export RR_IMAGE_REPO="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/room-reservation"
+          bash scripts/deploy/deploy.sh prod "${{ inputs.tag }}" rollback

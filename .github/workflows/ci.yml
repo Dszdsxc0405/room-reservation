@@ -79,3 +79,57 @@ jobs:
         run: npm run lint
       - name: Build Web
         run: npm run build
+
+  # Only a main commit whose checks passed becomes an image; PRs never reach the jobs below.
+  images:
+    name: Build and push images
+    needs: [backend, web]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Image repository
+        run: echo "RR_IMAGE_REPO=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/room-reservation" >> "$GITHUB_ENV"
+      - name: Log in to GHCR
+        run: echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+      - name: Build and push backend and web images tagged with the commit
+        run: |
+          TAG="sha-${GITHUB_SHA}"
+          docker build -f infra/docker/backend.Dockerfile \
+            --build-arg APP_VERSION="$TAG" --build-arg APP_COMMIT="$GITHUB_SHA" \
+            -t "$RR_IMAGE_REPO-app:$TAG" .
+          docker build -f infra/docker/web.Dockerfile --build-arg APP_COMMIT="$GITHUB_SHA" \
+            -t "$RR_IMAGE_REPO-web:$TAG" .
+          docker push "$RR_IMAGE_REPO-app:$TAG"
+          docker push "$RR_IMAGE_REPO-web:$TAG"
+
+  # Automatic test deployment on the Debian host's dedicated self-hosted runner. Enable it with
+  # the repository variable RR_DEPLOY_ENABLED=true once the runner is registered.
+  deploy-test:
+    name: Deploy to test (rr-test)
+    needs: images
+    if: vars.RR_DEPLOY_ENABLED == 'true'
+    runs-on: [self-hosted, linux, rr-deploy]
+    environment: test
+    concurrency:
+      group: rr-deploy-host
+      cancel-in-progress: false
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Deploy the checked image
+        run: |
+          echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          export RR_IMAGE_REPO="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/room-reservation"
+          bash scripts/deploy/deploy.sh test "sha-${GITHUB_SHA}"
