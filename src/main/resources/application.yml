@@ -1,18 +1,51 @@
 spring:
   application:
     name: room-reservation
+  flyway:
+    # The demo seed (db/seed, repeatable) is optional per environment; a database that once ran
+    # it must still start without the seed profile. Versioned schema migrations stay strict.
+    ignore-migration-patterns: "repeatable:missing"
 
 server:
-  address: 127.0.0.1
-  port: 18080
+  # Containers set SERVER_ADDRESS=0.0.0.0; local development stays on loopback.
+  address: ${SERVER_ADDRESS:127.0.0.1}
+  port: ${SERVER_PORT:18080}
 
 management:
   endpoints:
     web:
       exposure:
-        include: health
+        include: health,info
   endpoint:
     health:
       show-details: never
       probes:
         enabled: true
+  info:
+    env:
+      enabled: true
+
+info:
+  app:
+    # Set by the image build so a running deployment traces back to its Git commit.
+    version: ${APP_VERSION:dev}
+    commit: ${APP_COMMIT:unknown}
+
+room-reservation:
+  school-zone: Asia/Shanghai
+  # The integrated application wires M1/M2/M3/D together through their public ports.
+  integration:
+    enabled: true
+  m2:
+    enabled: true
+  m3:
+    enabled: true
+
+---
+# Idempotent demo accounts, rooms and seats for test and demo environments (never production users).
+spring:
+  config:
+    activate:
+      on-profile: seed
+  flyway:
+    locations: classpath:db/migration,classpath:db/seed

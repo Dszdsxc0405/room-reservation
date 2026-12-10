@@ -14,7 +14,12 @@ import org.springframework.boot.test.web.server.LocalServerPort;
 
 @SpringBootTest(
         webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
-        properties = "spring.autoconfigure.exclude=org.springframework.boot.jdbc.autoconfigure.DataSourceAutoConfiguration")
+        properties = {
+                "spring.autoconfigure.exclude=org.springframework.boot.jdbc.autoconfigure.DataSourceAutoConfiguration",
+                // Without a database the business modules stay off; only the HTTP shell is checked.
+                "room-reservation.integration.enabled=false",
+                "room-reservation.m2.enabled=false",
+                "room-reservation.m3.enabled=false"})
 class ApplicationHealthTest {
 
     @LocalServerPort
