@@ -83,7 +83,9 @@ public class RoomApplicationService implements RoomApplications {
         if (!policy.canReview(reviewer, roomId, stage)) {
             throw new SecurityException("Reviewer has no current permission for this stage");
         }
-        return store.pending(roomId, stage, now());
+        return store.pending(roomId, stage, now()).stream()
+                .map(this::withUnavailableSeats)
+                .toList();
     }
 
     @Override
