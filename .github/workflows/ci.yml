@@ -8,6 +8,9 @@ on:
 permissions:
   contents: read
 
+env:
+  RR_WEB_BASE: /room-reservation/
+
 jobs:
   backend:
     name: Backend checks
@@ -31,6 +34,9 @@ jobs:
       SPRING_DATASOURCE_URL: jdbc:postgresql://127.0.0.1:5432/rr_ci
       SPRING_DATASOURCE_USERNAME: rr_ci
       SPRING_DATASOURCE_PASSWORD: ci-${{ github.run_id }}
+      F_NOTICE_TEST_JDBC_URL: jdbc:postgresql://127.0.0.1:5432/rr_ci
+      F_NOTICE_TEST_DB_USER: rr_ci
+      F_NOTICE_TEST_DB_PASSWORD: ci-${{ github.run_id }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -54,6 +60,12 @@ jobs:
           exit 1
       - name: Build and run backend tests
         run: ./mvnw -B -ntp -Pdb-integration -Dtest.database.name=rr_ci verify
+      - uses: actions/upload-artifact@v7
+        with:
+          name: backend-jar
+          path: target/room-reservation-0.1.0-SNAPSHOT.jar
+          if-no-files-found: error
+          retention-days: 2
 
   web:
     name: Web checks
@@ -79,3 +91,94 @@ jobs:
         run: npm run lint
       - name: Build Web
         run: npm run build
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: web-dist
+          path: web/dist/
+          if-no-files-found: error
+          retention-days: 2
+
+  release:
+    name: Validate release and cross-module flows
+    needs: [backend, web]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      RR_CI_PROJECT: rr-ci-${{ github.run_id }}-${{ github.run_attempt }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: backend-jar
+          path: target
+      - uses: actions/download-artifact@v8
+        with:
+          name: web-dist
+          path: web/dist
+      - name: Assemble the checked web and backend artifacts
+        run: bash infra/ecs/package-release.sh "$GITHUB_SHA" "$RUNNER_TEMP/release.tar.gz" "$RR_WEB_BASE"
+      - name: Migrate a clean PostgreSQL database and start the release
+        run: |
+          mkdir -p "$RUNNER_TEMP/release"
+          tar -xzf "$RUNNER_TEMP/release.tar.gz" -C "$RUNNER_TEMP/release"
+          umask 077
+          printf 'RR_DB_PASSWORD=%s\nRR_HTTP_PORT=18080\n' "$(openssl rand -hex 24)" > "$RUNNER_TEMP/review.env"
+          bash "$RUNNER_TEMP/release/deploy.sh" "$RR_CI_PROJECT" "$RUNNER_TEMP/review.env"
+      - name: Exercise booking, check-in, approval, repairs and notifications
+        run: python3 infra/ecs/demo-smoke.py "http://127.0.0.1:18080$RR_WEB_BASE"
+      - name: Remove the disposable CI stack
+        if: always()
+        run: |
+          export RR_RELEASE_DIR="$RUNNER_TEMP/release"
+          if [[ -f "$RR_RELEASE_DIR/compose.yml" && -f "$RUNNER_TEMP/review.env" ]]; then
+            docker compose -p "$RR_CI_PROJECT" --env-file "$RUNNER_TEMP/review.env" \
+              -f "$RR_RELEASE_DIR/compose.yml" down --volumes
+          fi
+      - uses: actions/upload-artifact@v7
+        with:
+          name: review-release-${{ github.sha }}
+          path: ${{ runner.temp }}/release.tar.gz
+          if-no-files-found: error
+          retention-days: 14
+
+  deploy-review:
+    name: Deploy Review environment to Alibaba Cloud ECS
+    needs: release
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.ECS_REVIEW_DEPLOY_ENABLED == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: aliyun-review
+    concurrency:
+      group: aliyun-review-deploy
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: review-release-${{ github.sha }}
+          path: ${{ runner.temp }}/review-artifact
+      - name: Check that the validated commit is still on top of main
+        id: target
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          main=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha')
+          if [[ $main == "$GITHUB_SHA" ]]; then
+            echo 'current=true' >> "$GITHUB_OUTPUT"
+          else
+            echo "Skipping superseded commit $GITHUB_SHA; main is now $main."
+          fi
+      - name: Send the tested release and apply migrations on ECS
+        if: steps.target.outputs.current == 'true'
+        env:
+          ECS_HOST: ${{ vars.ECS_HOST }}
+          ECS_USER: ${{ vars.ECS_USER }}
+          ECS_SSH_PORT: ${{ vars.ECS_SSH_PORT }}
+          ECS_SSH_KEY: ${{ secrets.ECS_SSH_KEY }}
+          ECS_KNOWN_HOSTS: ${{ secrets.ECS_KNOWN_HOSTS }}
+        run: bash infra/ecs/deploy-over-ssh.sh "$RUNNER_TEMP/review-artifact/release.tar.gz" "$GITHUB_SHA"
