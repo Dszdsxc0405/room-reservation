@@ -36,6 +36,7 @@ public interface MaintenancePort {
 
     View report(UUID operationId, Resource resource, String actor, String description);
     View find(UUID id, String actor);
+    List<View> visibleInRoom(String roomId, String actor);
     Restrictions restrictions(String roomId);
     View assign(UUID id, String administrator, String technician);
     View start(UUID id, String technician);

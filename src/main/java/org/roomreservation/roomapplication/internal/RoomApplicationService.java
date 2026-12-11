@@ -77,6 +77,13 @@ public class RoomApplicationService implements RoomApplications {
 
     @Override
     @Transactional(readOnly = true)
+    public List<Application> forApplicant(String applicant) {
+        requireActor(applicant);
+        return store.forApplicant(applicant).stream().map(this::withUnavailableSeats).toList();
+    }
+
+    @Override
+    @Transactional(readOnly = true)
     public List<Application> pendingForRoom(String roomId, String reviewer, State stage) {
         requireActor(reviewer);
         if (stage == null || !stage.pending()) throw new IllegalArgumentException("Expected a review stage");
@@ -173,6 +180,12 @@ public class RoomApplicationService implements RoomApplications {
     public Optional<Instant> activeUntil(String roomId) {
         seats.lockRoom(roomId);
         return store.activeUntil(roomId, now());
+    }
+
+    @Override
+    @Transactional(propagation = Propagation.MANDATORY, readOnly = true)
+    public Optional<Instant> activeUntilUnderRoomLock(String roomId, Instant at) {
+        return store.activeUntil(roomId, at);
     }
 
     @Transactional

@@ -38,6 +38,8 @@ public interface RoomApplications {
 
     Application get(UUID id, String actor);
 
+    List<Application> forApplicant(String applicant);
+
     List<Application> pendingForRoom(String roomId, String reviewer, State stage);
 
     Application review(UUID id, String reviewer, State expectedStage, boolean approve);
@@ -49,4 +51,7 @@ public interface RoomApplications {
 
     /** End of current approved use, for M3 before entering repair. */
     Optional<Instant> activeUntil(String roomId);
+
+    /** Caller already holds the room coordination lock, shared or exclusive. */
+    Optional<Instant> activeUntilUnderRoomLock(String roomId, Instant at);
 }

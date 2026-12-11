@@ -25,4 +25,15 @@
 | [BP-07](business/06_BP-07_报修维修验收_V1.md)：AC-22 | 撤单、通过、退回重派及评价，按本单请求解除来源 | [领域与 PostgreSQL 测试](task-reports/m3-bp07-work-orders.md)、[跨模块 HTTP 联调](../src/test/java/org/roomreservation/workflow/CrossModuleHttpIT.java)（验收通过、撤单解除） | 待验收 |
 | [BP-07](business/06_BP-07_报修维修验收_V1.md)：AC-23 | 72 小时扫描、每轮一次升级、事务内入队 | [时间边界、重派及 PostgreSQL 测试](task-reports/m3-bp07-work-orders.md) | 开发中 |
 
+## 第二次 Review 联调证据
+
+以下证据使用预置资源、演示账号和独立 PostgreSQL。状态仍需模块负责人按完整 AC 验收。
+
+| 涉及场景 | Review 环境验证 | 证据 |
+|---|---|---|
+| BP-01，AC-01/04/06/25/26/28 | 可约查询、提交时冲突保护、终审取消冲突预约、仅释放指定维修来源 | [HTTP 冒烟](../infra/ecs/demo-smoke.py) |
+| BP-02，AC-09/10/32/34 | 签到窗口、错误编码、越权访问拒绝、超时及违约 | [HTTP 冒烟](../infra/ecs/demo-smoke.py) |
+| BP-06，AC-18/29 | 两级审批、重复审批、终审对个人预约的影响 | [HTTP 冒烟](../infra/ecs/demo-smoke.py) |
+| BP-07，AC-20/21/22 | 按资源限制、保护正在使用的预约、取消整室批准、维修验收及消息 | [HTTP 冒烟](../infra/ecs/demo-smoke.py) |
+
 状态使用“未开发、开发中、待验收、已通过、阻塞”。一行内若各 AC 进度不同，就拆行，不把未完成内容从索引删除。实现列指向代码或接口，证据列指向测试结果、联调记录或人工验收记录；仅写“已测试”不算证据。业务结果变更先按[协作流程](../CONTRIBUTING.md)更新决策、BP/AC 和基线，再调整本索引。
