@@ -88,12 +88,24 @@ class RoomApplicationIT {
 
     @AfterEach
     void cleanRows() {
-        for (UUID id : ids) {
-            jdbc.update("DELETE FROM d_in_app_notice WHERE subject_type = 'ROOM_APPLICATION' AND subject_id = ?", id.toString());
-            jdbc.update("DELETE FROM m2_application_event WHERE application_id = ?", id);
-            jdbc.update("DELETE FROM m2_application WHERE id = ?", id);
-        }
-        for (UUID id : operations) jdbc.update("DELETE FROM m2_invalidation WHERE operation_id = ?", id);
+        new TransactionTemplate(transactions).executeWithoutResult(status -> {
+            for (UUID id : ids) {
+                // The delivery worker takes the same row lock before writing inbox and attempt rows.
+                var noticeIds = jdbc.queryForList("""
+                        SELECT notice_id FROM d_in_app_notice
+                        WHERE subject_type = 'ROOM_APPLICATION' AND subject_id = ?
+                        ORDER BY notice_id FOR UPDATE
+                        """, Long.class, id.toString());
+                for (long noticeId : noticeIds) {
+                    jdbc.update("DELETE FROM d_in_app_notice_attempt WHERE notice_id = ?", noticeId);
+                    jdbc.update("DELETE FROM d_in_app_inbox WHERE notice_id = ?", noticeId);
+                    jdbc.update("DELETE FROM d_in_app_notice WHERE notice_id = ?", noticeId);
+                }
+                jdbc.update("DELETE FROM m2_application_event WHERE application_id = ?", id);
+                jdbc.update("DELETE FROM m2_application WHERE id = ?", id);
+            }
+            for (UUID id : operations) jdbc.update("DELETE FROM m2_invalidation WHERE operation_id = ?", id);
+        });
     }
 
     @Test

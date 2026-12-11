@@ -11,6 +11,7 @@ import org.roomreservation.roomapplication.RoomApplications.Slot;
 import org.roomreservation.roomapplication.RoomApplicationDependencies.*;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Bean;
@@ -32,15 +33,16 @@ class RoomApplicationConfiguration {
 
     @Bean
     RoomApplicationService m2RoomApplicationService(ApplicationStore store, Policy policy, Repairs repairs,
-            Seats seats, InAppNoticePort notices,
+            Seats seats, InAppNoticePort notices, ObjectProvider<Clock> clocks,
             @Value("${room-reservation.m2.school-zone:Asia/Shanghai}") String zone) {
-        return new RoomApplicationService(store, policy, repairs, seats, notices, Clock.system(ZoneId.of(zone)));
+        return new RoomApplicationService(store, policy, repairs, seats, notices,
+                clocks.getIfAvailable(() -> Clock.system(ZoneId.of(zone))));
     }
 
     @Bean
-    ExpirationJob m2ExpirationJob(ApplicationStore store, RoomApplicationService service,
+    ExpirationJob m2ExpirationJob(ApplicationStore store, RoomApplicationService service, ObjectProvider<Clock> clocks,
             @Value("${room-reservation.m2.school-zone:Asia/Shanghai}") String zone) {
-        return new ExpirationJob(store, service, Clock.system(ZoneId.of(zone)));
+        return new ExpirationJob(store, service, clocks.getIfAvailable(() -> Clock.system(ZoneId.of(zone))));
     }
 
     static class ExpirationJob {

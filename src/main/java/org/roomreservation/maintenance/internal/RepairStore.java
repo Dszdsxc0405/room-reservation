@@ -34,6 +34,12 @@ final class RepairStore {
                 }, id).stream().findFirst();
     }
 
+    List<UUID> idsInRoom(String roomId) {
+        return jdbc.queryForList("""
+                SELECT id FROM m3_repair_order WHERE room_id = ? ORDER BY reported_at DESC, id
+                """, UUID.class, roomId);
+    }
+
     boolean insert(RepairOrder order) {
         return jdbc.update("""
                 INSERT INTO m3_repair_order (id, room_id, seat_id, reporter_id, description, reported_at, state)

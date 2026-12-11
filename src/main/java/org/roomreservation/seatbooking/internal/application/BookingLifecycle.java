@@ -10,13 +10,27 @@ import org.roomreservation.seatbooking.internal.domain.Booking;
 /** M1's BP-02 state transitions. Persistence and the two D ports are supplied by their owners. */
 final class BookingLifecycle {
     private final BookingLifecycleStore store;
-    private final DailyRoomCodeVerifier codes;
+    private final LockedCodeVerifier codes;
     private final Clock clock;
 
     BookingLifecycle(BookingLifecycleStore store, DailyRoomCodeVerifier codes, Clock clock) {
+        this(store, (locked, code, at) -> codes.isValidForCheckIn(
+                locked.booking().roomId(), locked.booking().start(), code, at), clock);
+    }
+
+    private BookingLifecycle(BookingLifecycleStore store, LockedCodeVerifier codes, Clock clock) {
         this.store = Objects.requireNonNull(store);
         this.codes = Objects.requireNonNull(codes);
         this.clock = Objects.requireNonNull(clock);
+    }
+
+    static BookingLifecycle usingPrelockedCode(BookingLifecycleStore store, Clock clock) {
+        return new BookingLifecycle(store, (locked, code, at) -> locked.matchesDailyRoomCode(code), clock);
+    }
+
+    @FunctionalInterface
+    private interface LockedCodeVerifier {
+        boolean matches(LockedBooking locked, String code, Instant at);
     }
 
     /** studentId must come from the authenticated server principal, never the request body. */
@@ -40,7 +54,7 @@ final class BookingLifecycle {
                     || !acceptedSecond.isBefore(booking.start().plusSeconds(15 * 60 + 1))) {
                 return CheckInResult.OUTSIDE_WINDOW;
             }
-            if (!codes.isValidForCheckIn(booking.roomId(), booking.start(), code, acceptedAt)) {
+            if (!codes.matches(locked, code, acceptedAt)) {
                 return CheckInResult.INVALID_CODE;
             }
             locked.markCheckedIn(acceptedAt);
