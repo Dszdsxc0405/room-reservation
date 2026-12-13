@@ -3,6 +3,8 @@ package org.roomreservation.maintenance.internal;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.NoSuchElementException;
 import java.util.Objects;
 import java.util.UUID;
@@ -80,6 +82,24 @@ final class RepairService implements MaintenancePort {
             policy.requireAllowed(actor, Action.VIEW, resource(order), order.reporterId(), technician(order),
                     clock.instant());
             return view(order);
+        });
+    }
+
+    @Override
+    public List<View> visibleInRoom(String roomId, String actor) {
+        return transactions.execute(tx -> {
+            var visible = new ArrayList<View>();
+            for (UUID id : store.idsInRoom(roomId)) {
+                var order = require(id, false);
+                try {
+                    policy.requireAllowed(actor, Action.VIEW, resource(order), order.reporterId(),
+                            technician(order), clock.instant());
+                } catch (SecurityException denied) {
+                    continue;
+                }
+                visible.add(view(order));
+            }
+            return List.copyOf(visible);
         });
     }
 

@@ -1,6 +1,6 @@
 # 自习室预约系统
 
-本项目开发座位预约、签到、整室申请审批、教室与座位报修，以及教室管理和站内通知。业务需求已形成 V1；容器中已有开发工具、本地 PostgreSQL 开发/测试库、Vue Web 和一个 Spring Boot 后端的最小骨架。已建立技术骨架自动测试和 CI 工作流，尚未在 GitHub runner 上执行；业务功能、业务验收测试和部署尚未实现。环境准备见[容器开发环境搭建记录](docs/task-reports/2026-11-11-容器开发环境搭建.md)，骨架搭建见[应用脚手架记录](docs/task-reports/2026-11-12-应用脚手架.md)。
+本项目开发座位预约、签到、整室申请审批、教室与座位报修，以及教室管理和站内通知。业务需求已形成 V1；容器中已有开发工具、本地 PostgreSQL 开发/测试库、Vue Web 和一个 Spring Boot 后端的最小骨架。已建立自动测试与 CI 工作流。座位预约、签到、整室审批及报修的后端核心可通过本机网页 Demo 演练。环境准备见[容器开发环境搭建记录](docs/task-reports/2026-11-11-容器开发环境搭建.md)，骨架搭建见[应用脚手架记录](docs/task-reports/2026-11-12-应用脚手架.md)。
 
 ## 系统组成
 
@@ -40,7 +40,7 @@ java -jar target/room-reservation-0.1.0-SNAPSHOT.jar --spring.config.additional-
 |---|---:|---|
 | 单个 Spring Boot 应用 | 18080 | `/actuator/health` |
 
-Web 当前只有占位首页，尚未接入后端；健康接口和 PostgreSQL 连通测试不能代表业务功能或模块协作已实现。Web 与后端的 HTTP API 另行约定。更多运行现状见[运行总览](docs/ops/operations.md)。
+使用 `web-demo` profile 可在本机演练座位预约、签到、整室审批和报修流程。演示数据库、登录账号及验收步骤见[网页 Demo 指南](docs/task-reports/web-acceptance-demo.md)。默认 profile 提供上表的健康接口。
 
 ## 阅读入口
 
@@ -49,3 +49,5 @@ Web 当前只有占位首页，尚未接入后端；健康接口和 PostgreSQL �
 3. 协作时遵守[所有 agent 共用规则](AGENTS.md)和[贡献流程](CONTRIBUTING.md)；具体任务再指定 `docs/agent-roles/` 中的角色说明。进度、质量、部署与伦理记录从[文档索引](docs/README.md)进入。
 
 需求变化先由需求负责人确定业务结果，再同步决策记录、BP/AC、模块规则与基线版本。后续阶段见[需求分析完成后的步骤](docs/business/15_需求分析后续步骤.md)。
+
+第二次 Review 可在本机运行，从源码版本自动完成构建、集成测试、迁移、冒烟和本机部署。操作见[本地演示手册](docs/ops/local-review.md)和[阿里云 Review 部署](docs/ops/aliyun-review.md)。

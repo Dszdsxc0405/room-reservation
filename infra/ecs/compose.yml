@@ -1,0 +1,51 @@
+services:
+  db:
+    image: public.ecr.aws/docker/library/postgres@sha256:0cb925629e7eb35c77276f3165440d1670c35c2ddbe92b346c579299b75a520f
+    environment:
+      POSTGRES_DB: rr_review
+      POSTGRES_USER: rr_review
+      POSTGRES_PASSWORD: ${RR_DB_PASSWORD:?Set RR_DB_PASSWORD in the host environment file}
+    volumes:
+      - review-db:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "rr_review", "-d", "rr_review"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+
+  app:
+    image: public.ecr.aws/docker/library/eclipse-temurin@sha256:a1f290685211bdddc1bae17d9de360807e6e2c21db84111d9420416786905e9c
+    user: "10001:10001"
+    working_dir: /release
+    command: ["java", "-jar", "app.jar"]
+    environment:
+      JAVA_TOOL_OPTIONS: "-Xms64m -Xmx384m -XX:ActiveProcessorCount=2"
+      SERVER_ADDRESS: 0.0.0.0
+      SERVER_SERVLET_CONTEXT_PATH: ${RR_APP_CONTEXT_PATH:-}
+      SERVER_SERVLET_SESSION_COOKIE_SECURE: ${RR_SESSION_COOKIE_SECURE:-false}
+      SPRING_PROFILES_ACTIVE: web-demo
+      # Docker forwards loopback traffic from its bridge address inside the app.
+      RR_DEMO_REQUIRE_LOOPBACK: "false"
+      SPRING_DATASOURCE_URL: jdbc:postgresql://db:5432/rr_review
+      SPRING_DATASOURCE_USERNAME: rr_review
+      SPRING_DATASOURCE_PASSWORD: ${RR_DB_PASSWORD:?Set RR_DB_PASSWORD in the host environment file}
+      SPRING_WEB_RESOURCES_STATIC_LOCATIONS: "file:/release/web/,file:/release/public/"
+      MANAGEMENT_ENDPOINT_HEALTH_GROUP_READINESS_INCLUDE: "readinessState,db"
+    ports:
+      - "127.0.0.1:${RR_HTTP_PORT:-18080}:18080"
+    volumes:
+      - type: bind
+        source: ${RR_RELEASE_DIR:?Run deploy.sh from an unpacked release}
+        target: /release
+        read_only: true
+    healthcheck:
+      test: ["CMD-SHELL", "timeout 3 bash -ec ': > /dev/tcp/127.0.0.1/18080'"]
+      interval: 3s
+      timeout: 4s
+      retries: 20
+      start_period: 15s
+    restart: unless-stopped
+
+volumes:
+  review-db:

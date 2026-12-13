@@ -105,7 +105,7 @@ public final class JdbcBookingLifecycleStore implements BookingLifecycleStore {
         }
 
         /** B's proposed port addition delegates only to the fact prelocked before this row. */
-        public boolean matchesDailyRoomCode(String submittedCode) {
+        @Override public boolean matchesDailyRoomCode(String submittedCode) {
             requireActive();
             if (code == null) throw new IllegalStateException("No D code fact was locked for this action");
             return code.matches(submittedCode);

@@ -6,6 +6,7 @@ import org.roomreservation.maintenance.MaintenanceDependencies.Audit;
 import org.roomreservation.maintenance.MaintenanceDependencies.Policy;
 import org.roomreservation.maintenance.MaintenanceDependencies.Seats;
 import org.roomreservation.platform.InAppNoticePort;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -22,9 +23,9 @@ import org.springframework.transaction.support.TransactionTemplate;
 class MaintenanceConfiguration {
     @Bean
     RepairService repairService(JdbcTemplate jdbc, PlatformTransactionManager tx, Policy policy, Seats seats,
-                                Applications applications, Audit audit, InAppNoticePort notices) {
+                                Applications applications, Audit audit, InAppNoticePort notices, ObjectProvider<Clock> clocks) {
         return new RepairService(new RepairStore(jdbc), new TransactionTemplate(tx), policy, seats, applications,
-                audit, notices, Clock.systemUTC());
+                audit, notices, clocks.getIfAvailable(Clock::systemUTC));
     }
 
     @Bean

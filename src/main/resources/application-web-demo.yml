@@ -1,0 +1,16 @@
+server:
+  address: 127.0.0.1
+  servlet:
+    session:
+      cookie:
+        http-only: true
+        same-site: strict
+room-reservation:
+  integration:
+    enabled: false
+  m2:
+    enabled: true
+    expiry-delay-ms: 2000
+  m3:
+    enabled: true
+    scan-delay: 2000

@@ -27,6 +27,8 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.ActiveProfiles;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
@@ -43,6 +45,7 @@ class CrossModuleHttpIT {
 
     @LocalServerPort int port;
     @Autowired JdbcTemplate jdbc;
+    @Autowired PlatformTransactionManager transactions;
 
     private final ObjectMapper json = new ObjectMapper();
     private final HttpClient http = HttpClient.newHttpClient();
@@ -70,9 +73,13 @@ class CrossModuleHttpIT {
                   SELECT booking_id FROM m1_booking WHERE room_id = ?
                   UNION SELECT id::text FROM m2_application WHERE room_id = ?
                   UNION SELECT id::text FROM m3_repair_order WHERE room_id = ?)""";
-        jdbc.update("DELETE FROM d_in_app_inbox WHERE notice_id IN (" + notices + ")", room, room, room);
-        jdbc.update("DELETE FROM d_in_app_notice_attempt WHERE notice_id IN (" + notices + ")", room, room, room);
-        jdbc.update("DELETE FROM d_in_app_notice WHERE notice_id IN (" + notices + ")", room, room, room);
+        new TransactionTemplate(transactions).executeWithoutResult(status -> {
+            // Keep the delivery worker from recreating inbox or attempt rows during cleanup.
+            jdbc.queryForList(notices + " ORDER BY notice_id FOR UPDATE", Long.class, room, room, room);
+            jdbc.update("DELETE FROM d_in_app_inbox WHERE notice_id IN (" + notices + ")", room, room, room);
+            jdbc.update("DELETE FROM d_in_app_notice_attempt WHERE notice_id IN (" + notices + ")", room, room, room);
+            jdbc.update("DELETE FROM d_in_app_notice WHERE notice_id IN (" + notices + ")", room, room, room);
+        });
         jdbc.update("DELETE FROM d_audit_log WHERE subject_id IN (SELECT id::text FROM m3_repair_order WHERE room_id = ?)", room);
         jdbc.update("DELETE FROM m1_no_show_violation WHERE booking_id IN (SELECT booking_id FROM m1_booking WHERE room_id = ?)", room);
         jdbc.update("DELETE FROM m1_booking WHERE room_id = ?", room);

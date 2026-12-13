@@ -23,6 +23,12 @@ final class ApplicationStore {
                 ApplicationStore::map, id).stream().findFirst();
     }
 
+    List<Application> forApplicant(String applicant) {
+        return jdbc.query("""
+                SELECT * FROM m2_application WHERE applicant = ? ORDER BY created_at DESC, id
+                """, ApplicationStore::map, applicant);
+    }
+
     boolean insert(Application app, Instant now) {
         return jdbc.update("""
                 INSERT INTO m2_application
