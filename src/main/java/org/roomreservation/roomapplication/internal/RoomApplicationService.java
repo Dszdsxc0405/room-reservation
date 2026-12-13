@@ -2,6 +2,7 @@ package org.roomreservation.roomapplication.internal;
 
 import static org.roomreservation.roomapplication.RoomApplications.State.*;
 
+import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -12,6 +13,7 @@ import java.util.NoSuchElementException;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.function.BiPredicate;
 import java.util.stream.Stream;
 import org.roomreservation.platform.InAppNoticePort;
 import org.roomreservation.platform.NoticeEvent;
@@ -165,14 +167,39 @@ public class RoomApplicationService implements RoomApplications {
         Instant now = now();
         for (var app : store.affected(command.affected(), now)) {
             if (expireIfDue(app, now).state() == EXPIRED) continue;
-            if (app.state() == APPROVED) {
-                seats.release(new SeatChange(command.operationId(), "release-" + app.id(), app.id(),
-                        app.slot(), command.actor(), command.reason().name(), now));
-            }
-            transition(app, app.state() == APPROVED ? CANCELLED : REVOKED, command.actor(),
-                    command.reason().name(), now, null, command.operationId());
+            invalidateApplication(app, command.actor(), command.reason().name(), now, command.operationId());
         }
         return store.invalidationResult(command);
+    }
+
+    @Override
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void applyManagementChange(String operationId, String roomId, String seatId, Instant effectiveAt,
+                                      Instant now, String actorId, BiPredicate<Instant, Instant> conflicts) {
+        requireActor(actorId);
+        // M2 also receives repair commands; namespace D plan IDs in its UUID operation ledger.
+        UUID id = UUID.nameUUIDFromBytes(("D_PLAN:" + operationId).getBytes(StandardCharsets.UTF_8));
+        String reason = seatId == null ? Disruption.OPENING_CHANGE.name() : "SEAT_RETIREMENT:" + seatId;
+        if (!store.beginManagementChange(id, roomId, effectiveAt, actorId, reason)) return;
+        for (var app : store.managementCandidates(roomId, effectiveAt, now, seatId != null)) {
+            if (!conflicts.test(app.slot().start(), app.slot().end())) continue;
+            if (expireIfDue(app, now).state() == EXPIRED) continue;
+            if (seatId == null) {
+                invalidateApplication(app, actorId, reason, now, id);
+            } else {
+                notices.enqueue(new NoticeEvent(operationId, "m2-seat-" + app.id(), "SEAT_RETIRED",
+                        "ROOM_APPLICATION", app.id().toString(), app.applicant(),
+                        "整室申请保留，座位 " + seatId + " 在申请时段内不可用。", now));
+            }
+        }
+    }
+
+    private void invalidateApplication(Application app, String actor, String reason, Instant now, UUID operation) {
+        transition(app, app.state() == APPROVED ? CANCELLED : REVOKED, actor, reason, now, null, operation);
+        if (app.state() == APPROVED) {
+            seats.release(new SeatChange(operation, "release-" + app.id(), app.id(),
+                    app.slot(), actor, reason, now));
+        }
     }
 
     @Override

@@ -4,6 +4,7 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.function.BiPredicate;
 
 /**
  * M1's write entry point for M2 and M3 (contract 16, section 2). Every method joins the caller's
@@ -63,6 +64,13 @@ public interface SeatRestrictionPort {
             cancelledBookingIds = List.copyOf(cancelledBookingIds);
         }
     }
+
+    /** D passes an immutable plan ID and its coverage predicate under the room lock. */
+    void applyManagementChange(String operationId, String roomId, String seatId, Instant effectiveAt,
+                               Instant now, String actorId, BiPredicate<Instant, Instant> conflicts);
+
+    /** Retain history when the original D plan is withdrawn. */
+    void releaseManagementChange(String operationId, String roomId, String seatId, Instant now);
 
     Effect apply(Apply command);
 

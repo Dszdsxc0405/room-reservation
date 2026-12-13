@@ -10,7 +10,7 @@ import org.roomreservation.platform.ResourceFactsPort.Role;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Component;
 
-/** The Demo directory is immutable. A production adapter must lock D facts on submission. */
+/** Demo booking checks use the same interval-aware D facts as the catalogue. */
 @Component
 @Profile("web-demo")
 class PlatformSeatFacts implements SeatAvailabilityFacts {
@@ -31,7 +31,9 @@ class PlatformSeatFacts implements SeatAvailabilityFacts {
     @Override
     public List<Seat> eligibleSeats(String student, Instant start, Instant end, Instant at) {
         return resources.rooms().stream().filter(room -> permits(student, room, start, end))
-                .flatMap(room -> room.seats().stream().map(seat -> new Seat(room.id(), seat.id(), seat.powerOutlet())))
+                .flatMap(room -> room.seats().stream()
+                        .filter(seat -> resources.seatAvailable(room.id(), seat.id(), start, end))
+                        .map(seat -> new Seat(room.id(), seat.id(), seat.powerOutlet())))
                 .toList();
     }
 
@@ -39,6 +41,7 @@ class PlatformSeatFacts implements SeatAvailabilityFacts {
     public LockedSeatFacts lockSeatFacts(String student, String room, String seat, Instant start, Instant end) {
         return at -> resources.room(room).filter(current -> permits(student, current, start, end))
                 .filter(current -> current.seats().stream().anyMatch(value -> value.id().equals(seat)))
+                .filter(current -> resources.seatAvailable(room, seat, start, end))
                 .map(current -> policy());
     }
 

@@ -53,7 +53,8 @@ class MaintenanceAdapters {
                 if (resource instanceof SeatRef seat) {
                     var found = platform.seat(seat.roomId(), seat.seatId())
                             .orElseThrow(() -> new NoSuchElementException("RESOURCE_NOT_FOUND"));
-                    if (action == Action.REPORT && !found.active()) {
+                    if (action == Action.REPORT && !platform.seatAvailable(found.roomId(), found.seatId(),
+                            at, at.plusNanos(1000))) {
                         throw new IllegalArgumentException("The seat is retired");
                     }
                 }

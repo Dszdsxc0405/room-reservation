@@ -8,6 +8,7 @@ import org.roomreservation.maintenance.MaintenancePort;
 import org.roomreservation.maintenance.MaintenancePort.Action;
 import org.roomreservation.maintenance.MaintenancePort.Resource;
 import org.roomreservation.maintenance.MaintenancePort.SeatRef;
+import org.roomreservation.platform.PlatformFacts;
 import org.roomreservation.platform.ResourceFactsPort;
 import org.roomreservation.platform.ResourceFactsPort.Role;
 import org.roomreservation.roomapplication.RoomApplicationDependencies;
@@ -29,7 +30,7 @@ class WebDemoWorkflow {
     private static final Instant END_OF_DEMO_RANGE = Instant.parse("9999-12-31T00:00:00Z");
 
     @Bean
-    RoomApplicationDependencies.Policy webApplicationPolicy(ResourceFactsPort facts) {
+    RoomApplicationDependencies.Policy webApplicationPolicy(ResourceFactsPort facts, PlatformFacts platform) {
         return new RoomApplicationDependencies.Policy() {
             @Override
             public RoomApplicationDependencies.Eligibility eligibility(String id, RoomApplications.Slot slot) {
@@ -42,7 +43,10 @@ class WebDemoWorkflow {
                 var room = facts.room(slot.roomId());
                 return new RoomApplicationDependencies.Eligibility(kind, actor.department(), room.isPresent(),
                         room.map(ResourceFactsPort.Room::department).orElse(null),
-                        facts.open(slot.roomId(), slot.start(), slot.end()), facts.roomMaxHours(), List.of());
+                        facts.open(slot.roomId(), slot.start(), slot.end()), facts.roomMaxHours(),
+                        platform.seats(slot.roomId()).stream()
+                                .filter(seat -> !platform.seatAvailable(slot.roomId(), seat.seatId(), slot.start(), slot.end()))
+                                .map(PlatformFacts.Seat::seatId).toList());
             }
 
             @Override
@@ -87,14 +91,16 @@ class WebDemoWorkflow {
     }
 
     @Bean
-    MaintenanceDependencies.Policy webRepairPolicy(ResourceFactsPort facts) {
+    MaintenanceDependencies.Policy webRepairPolicy(ResourceFactsPort facts, PlatformFacts platform) {
         return new MaintenanceDependencies.Policy() {
             @Override
             public void requireAllowed(String actor, Action action, Resource resource, String reporter,
                                        String technician, Instant at) {
                 var room = facts.room(resource.roomId()).orElseThrow(() -> new IllegalArgumentException("教室不存在"));
                 if (resource instanceof SeatRef seat
-                        && room.seats().stream().noneMatch(candidate -> candidate.id().equals(seat.seatId()))) {
+                        && (platform.seat(room.id(), seat.seatId()).isEmpty()
+                        || (action == Action.REPORT && !platform.seatAvailable(room.id(), seat.seatId(),
+                                at, at.plusNanos(1000))))) {
                     throw new IllegalArgumentException("座位不属于该教室");
                 }
                 boolean manager = facts.canManageRoom(actor, room.id());
@@ -116,7 +122,7 @@ class WebDemoWorkflow {
             }
 
             @Override public List<String> systemAdministrators(Instant at) {
-                return List.of("system-admin");
+                return platform.usersWithRole(PlatformFacts.Role.SYSTEM_ADMIN);
             }
         };
     }

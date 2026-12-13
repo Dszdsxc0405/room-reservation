@@ -3,6 +3,7 @@ package org.roomreservation.roomapplication;
 import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
+import java.util.function.BiPredicate;
 import java.util.UUID;
 
 /** Internal entry point. The caller supplies an authenticated user or a trusted module command. */
@@ -33,6 +34,10 @@ public interface RoomApplications {
     }
 
     record Invalidation(UUID operationId, Slot affected, Disruption reason, String actor) {}
+
+    /** D passes an immutable plan ID and its coverage predicate under the room lock. */
+    void applyManagementChange(String operationId, String roomId, String seatId, Instant effectiveAt,
+                               Instant now, String actorId, BiPredicate<Instant, Instant> conflicts);
 
     Application submit(UUID id, String applicant, Slot slot, String purpose);
 

@@ -81,6 +81,29 @@ final class ApplicationStore {
                 """, ApplicationStore::map, slot.roomId(), time(slot.end()), time(slot.start()), time(now));
     }
 
+    boolean beginManagementChange(UUID id, String roomId, Instant effectiveAt, String actor, String reason) {
+        int inserted = jdbc.update("""
+                INSERT INTO m2_invalidation (operation_id, room_id, starts_at, ends_at, reason, actor)
+                VALUES (?, ?, ?, 'infinity', ?, ?) ON CONFLICT DO NOTHING
+                """, id, roomId, time(effectiveAt), reason, actor);
+        if (inserted == 1) return true;
+        boolean matches = Boolean.TRUE.equals(jdbc.queryForObject("""
+                SELECT room_id = ? AND starts_at = ? AND ends_at = 'infinity' AND reason = ? AND actor = ?
+                FROM m2_invalidation WHERE operation_id = ?
+                """, Boolean.class, roomId, time(effectiveAt), reason, actor, id));
+        if (!matches) throw new IllegalArgumentException("Plan ID already used with a different command");
+        return false;
+    }
+
+    List<Application> managementCandidates(String roomId, Instant effectiveAt, Instant now, boolean seatOnly) {
+        return jdbc.query("""
+                SELECT * FROM m2_application WHERE room_id = ? AND ends_at > ? AND ends_at > ?
+                  AND state IN ('ROOM_REVIEW', 'SYSTEM_REVIEW', 'APPROVED')
+                  AND (starts_at > ? OR (? AND state = 'APPROVED'))
+                ORDER BY id FOR UPDATE
+                """, ApplicationStore::map, roomId, time(effectiveAt), time(now), time(now), seatOnly);
+    }
+
     boolean beginInvalidation(Invalidation command) {
         var slot = command.affected();
         return jdbc.update("""

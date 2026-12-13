@@ -1,19 +1,22 @@
 <script setup lang="ts">
+import ManagementView, { type ManagementData } from './ManagementView.vue'
 import { computed, onMounted, reactive, ref } from 'vue'
 import {
-  accounts, actorName, api, label, schoolDate, schoolTime, slotInstant,
+  accounts, actorName, api, label, operationId, schoolDate, schoolTime, slotInstant,
   type Actor, type Application, type AvailableSeat, type Booking, type Catalogue, type Message, type Repair,
 } from '@/demo'
 
-type Tab = 'booking' | 'checkin' | 'application' | 'repair' | 'inbox'
+type Tab = 'booking' | 'checkin' | 'application' | 'repair' | 'inbox' | 'management'
 const tabs: { id: Tab; title: string }[] = [
   { id: 'booking', title: '座位预约' },
   { id: 'checkin', title: '签到与预约记录' },
   { id: 'application', title: '整室申请' },
   { id: 'repair', title: '报修工单' },
+  { id: 'management', title: '空间与权限管理' },
   { id: 'inbox', title: '站内消息' },
 ]
 const actor = ref<Actor>()
+const management = ref<ManagementData>()
 const catalogue = ref<Catalogue>()
 const active = ref<Tab>('booking')
 const busy = ref(false)
@@ -54,6 +57,7 @@ const canApply = computed(() => actor.value?.role === 'STUDENT' || actor.value?.
 const canReview = computed(() => actor.value?.role === 'ROOM_ADMIN' || actor.value?.role === 'SYSTEM_ADMIN')
 const canReport = computed(() => ['STUDENT', 'ROOM_ADMIN', 'SYSTEM_ADMIN'].includes(actor.value?.role ?? ''))
 const visibleTabs = computed(() => tabs.filter((tab) => {
+  if (tab.id === 'management') return canReview.value
   if (tab.id === 'booking' || tab.id === 'checkin') return actor.value?.role === 'STUDENT'
   if (tab.id === 'application') return canApply.value || canReview.value
   return true
@@ -120,8 +124,21 @@ async function reload() {
     case 'checkin': bookingRows.value = await api<Booking[]>('/bookings'); break
     case 'application': applications.value = await api<Application[]>('/applications'); break
     case 'repair': repairs.value = await api<Repair[]>('/repairs'); break
+    case 'management':
+      management.value = undefined
+      management.value = await api<ManagementData>('/management')
+      break
     case 'inbox': messages.value = await api<Message[]>('/inbox'); break
   }
+}
+
+async function saveManagement(command: object) {
+  await run(async () => {
+    management.value = await api<ManagementData>('/management', 'POST', command)
+    notice.value = '管理变更已保存。'
+    await loadCatalogue()
+    invalidateSeats()
+  })
 }
 
 async function login() {
@@ -145,6 +162,7 @@ async function logout() {
     applications.value = []
     repairs.value = []
     messages.value = []
+    management.value = undefined
     roomOperation.value = undefined
     repairOperation.value = undefined
     applicationFocus.value = undefined
@@ -224,7 +242,7 @@ async function checkIn(id: string) {
 
 async function submitApplication() {
   await run(async () => {
-    roomOperation.value ??= crypto.randomUUID()
+    roomOperation.value ??= operationId()
     const application = await api<Application>('/applications', 'POST', {
       ...roomForm, operationId: roomOperation.value,
       start: slotInstant(roomForm.start), end: slotInstant(roomForm.end),
@@ -257,7 +275,7 @@ async function withdraw(row: Application) {
 
 async function report() {
   await run(async () => {
-    repairOperation.value ??= crypto.randomUUID()
+    repairOperation.value ??= operationId()
     const order = await api<Repair>('/repairs', 'POST', { ...repairForm, operationId: repairOperation.value })
     repairOperation.value = undefined
     repairForm.description = ''
@@ -628,6 +646,11 @@ onMounted(async () => {
             </template>
           </aside>
         </div>
+
+        <template v-else-if="active === 'management'">
+          <ManagementView v-if="management && catalogue" :data="management" :now="catalogue.now"
+            :busy="busy" :actor-id="actor.id" @save="saveManagement" />
+        </template>
 
         <section v-else class="surface inbox">
           <div class="section-heading"><h3>收件箱</h3><span>{{ messages.length }} 条消息</span></div>

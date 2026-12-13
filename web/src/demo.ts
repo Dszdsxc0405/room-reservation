@@ -56,6 +56,7 @@ const labels: Record<string, string> = {
   M2_APPROVAL: '整室申请获批', M3_REPAIR: '报修限制', NO_SHOW: '超时未签到',
   REPORT: '提交报修', ASSIGN: '派单', START: '开始维修', PROGRESS: '维修进度',
   COMPLETE: '提交完工', EVALUATE: '评价', ESCALATE: '超时升级', CANCEL: '撤单',
+  OPENING_CHANGE: '开放时间调整', SEAT_RETIREMENT: '座位注销',
   ROOM_REPAIR: '教室报修', APPROVAL_OVERLAP: '与已批准的整室安排重叠',
 }
 
@@ -82,6 +83,16 @@ export function schoolTime(instant: string) {
 
 export function slotInstant(local: string) {
   return local + ':00+08:00'
+}
+
+// The review server can run on a plain HTTP origin, where randomUUID is unavailable.
+export function operationId() {
+  if (crypto.randomUUID) return crypto.randomUUID()
+  const bytes = crypto.getRandomValues(new Uint8Array(16))
+  bytes[6] = (bytes[6]! & 0x0f) | 0x40
+  bytes[8] = (bytes[8]! & 0x3f) | 0x80
+  const hex = Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('')
+  return [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join('-')
 }
 
 export async function api<T>(path: string, method: 'GET' | 'POST' | 'DELETE' = 'GET', body?: unknown): Promise<T> {

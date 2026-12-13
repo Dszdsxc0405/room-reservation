@@ -23,4 +23,6 @@ public interface ResourceFactsPort {
     int personalMaxHours();
     int roomMaxHours();
     ZoneId schoolZone();
+
+    boolean seatAvailable(String roomId, String seatId, Instant start, Instant end);
 }

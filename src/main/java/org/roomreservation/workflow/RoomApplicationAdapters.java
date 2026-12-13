@@ -40,7 +40,9 @@ class RoomApplicationAdapters {
                 }).orElse(ApplicantKind.OTHER);
                 var room = platform.room(slot.roomId()).filter(PlatformFacts.Room::active);
                 var retired = room.isEmpty() ? java.util.List.<String>of() : platform.seats(slot.roomId()).stream()
-                        .filter(seat -> !seat.active()).map(PlatformFacts.Seat::seatId).toList();
+                        .filter(seat -> !seat.active() || !platform.seatAvailable(
+                                slot.roomId(), seat.seatId(), slot.start(), slot.end()))
+                        .map(PlatformFacts.Seat::seatId).toList();
                 return new Eligibility(kind, actor.map(PlatformFacts.Actor::department).orElse(null),
                         room.isPresent(), room.map(PlatformFacts.Room::department).orElse(null),
                         platform.isOpen(slot.roomId(), slot.start(), slot.end()),

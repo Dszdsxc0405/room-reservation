@@ -1,11 +1,16 @@
 package org.roomreservation.web;
 
+import org.roomreservation.platform.Management;
+import org.roomreservation.workflow.ManagementWorkflow;
+
 import java.util.List;
 import java.util.NoSuchElementException;
 import org.roomreservation.platform.PlatformFacts;
 import org.roomreservation.platform.UserAccounts;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.RequestAttribute;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -19,10 +24,12 @@ import org.springframework.web.bind.annotation.RestController;
 class PlatformController {
     record RoomView(PlatformFacts.Room room, List<PlatformFacts.Seat> seats) {}
 
+    private final ManagementWorkflow management;
     private final PlatformFacts platform;
     private final UserAccounts accounts;
 
-    PlatformController(PlatformFacts platform, UserAccounts accounts) {
+    PlatformController(PlatformFacts platform, UserAccounts accounts, ManagementWorkflow management) {
+        this.management = management;
         this.platform = platform;
         this.accounts = accounts;
     }
@@ -34,18 +41,33 @@ class PlatformController {
 
     @GetMapping("/rooms")
     List<RoomView> rooms() {
-        return platform.rooms().stream().map(room -> new RoomView(room, platform.seats(room.roomId()))).toList();
+        return platform.rooms().stream().map(room -> current(room)).toList();
     }
 
     @GetMapping("/rooms/{roomId}")
     RoomView room(@PathVariable String roomId) {
         var room = platform.room(roomId).orElseThrow(NoSuchElementException::new);
-        return new RoomView(room, platform.seats(roomId));
+        return current(room);
+    }
+
+    private RoomView current(PlatformFacts.Room room) {
+        var now = java.time.Instant.now();
+        return new RoomView(platform.schedule(room, now), platform.seatsAt(room.roomId(), now));
     }
 
     @GetMapping("/notices")
     List<UserAccounts.InboxMessage> notices(@RequestAttribute(BasicAuthFilter.USER) String user,
                                             @RequestParam(defaultValue = "50") int limit) {
         return accounts.inbox(user, limit);
+    }
+
+    @GetMapping("/management")
+    Management.Snapshot management(@RequestAttribute(BasicAuthFilter.USER) String user) {
+        return management.read(user);
+    }
+
+    @PostMapping("/management")
+    Management.Snapshot change(@RequestAttribute(BasicAuthFilter.USER) String user, @RequestBody Management.Command command) {
+        return management.execute(user, command);
     }
 }
