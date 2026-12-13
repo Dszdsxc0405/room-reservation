@@ -1,36 +1,75 @@
-name: Roll back production
+name: Rollback
 
-# Restarts an earlier released image. Database migrations are not reversed: roll back only to a
-# version compatible with the current schema, or restore the pre-release backup by the documented
-# procedure (docs/ops/部署与发布.md) after a rehearsal.
+# Manual. Deploys an earlier GitHub Release to ECS exactly as it was published. The database is not
+# rolled back: migrations only add, and an older release starts on the newer schema
+# (RollbackSchemaCompatibilityIT). When that is not enough, restore the archive the server saved before
+# the deployment being undone (docs/ops/部署与发布.md).
 on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Earlier released tag to run again, e.g. v0.1.0
+        description: Earlier release tag to put back, for example v1.0.0
         required: true
+        type: string
 
 permissions:
   contents: read
 
+concurrency:
+  group: rollback
+  cancel-in-progress: false
+
 jobs:
-  rollback:
-    runs-on: [self-hosted, linux, rr-deploy]
-    environment: production
-    concurrency:
-      group: rr-deploy-host
-      cancel-in-progress: false
-    timeout-minutes: 30
-    permissions:
-      contents: read
-      packages: read
+  fetch:
+    name: Fetch ${{ inputs.tag }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      sha: ${{ steps.tag.outputs.sha }}
+    env:
+      TAG: ${{ inputs.tag }}
+      GH_TOKEN: ${{ github.token }}
     steps:
+      - name: Run from main only
+        run: |
+          if [[ $GITHUB_REF != refs/heads/main ]]; then
+            echo '::error::Start this workflow from main; the ECS environment only accepts main.'
+            exit 1
+          fi
       - uses: actions/checkout@v7
         with:
-          ref: ${{ inputs.tag }}
+          fetch-depth: 0
           persist-credentials: false
-      - name: Start the earlier image
+      - name: Resolve the tag
+        id: tag
         run: |
-          echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
-          export RR_IMAGE_REPO="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/room-reservation"
-          bash scripts/deploy/deploy.sh prod "${{ inputs.tag }}" rollback
+          [[ $TAG =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::Use a tag like v1.2.3, got $TAG."; exit 1; }
+          sha=$(git rev-parse --verify --quiet "refs/tags/$TAG^{commit}") || { echo "::error::Tag $TAG does not exist."; exit 1; }
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+      - name: Download and check the published archive
+        env:
+          SHA: ${{ steps.tag.outputs.sha }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/release" && cd "$RUNNER_TEMP/release"
+          if ! gh release download "$TAG" --repo "$GITHUB_REPOSITORY" -p release.tar.gz -p release.tar.gz.sha256; then
+            echo "::error::$TAG has no published release archive. Only versions published by the Release workflow can be rolled back to."
+            exit 1
+          fi
+          sha256sum --strict -c release.tar.gz.sha256
+          cd "$GITHUB_WORKSPACE"
+          bash infra/ecs/verify-release.sh "$RUNNER_TEMP/release/release.tar.gz" "$SHA" infra/ecs
+      - uses: actions/upload-artifact@v7
+        with:
+          name: rollback-${{ inputs.tag }}
+          path: ${{ runner.temp }}/release/release.tar.gz
+          if-no-files-found: error
+          retention-days: 2
+
+  deploy:
+    needs: fetch
+    uses: ./.github/workflows/deploy-ecs.yml
+    with:
+      artifact: rollback-${{ inputs.tag }}
+      sha: ${{ needs.fetch.outputs.sha }}
+      label: Rollback to ${{ inputs.tag }}
+    secrets: inherit

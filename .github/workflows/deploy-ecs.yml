@@ -1,0 +1,82 @@
+name: Deploy a release archive to ECS
+
+# Called by release.yml and rollback.yml with an archive their own run already verified. Uses the same
+# SSH receiver, environment and deploy lock as the automatic Review deployment in ci.yml.
+on:
+  workflow_call:
+    inputs:
+      artifact:
+        description: Artifact of the calling run that holds release.tar.gz
+        required: true
+        type: string
+      sha:
+        description: Commit the archive was built from
+        required: true
+        type: string
+      label:
+        description: Release tag, for the log and summary
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    name: Send ${{ inputs.label }} to ECS
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: aliyun-review
+    concurrency:
+      group: aliyun-review-deploy
+      cancel-in-progress: false
+    env:
+      RR_SHA: ${{ inputs.sha }}
+      RR_LABEL: ${{ inputs.label }}
+      ECS_HOST: ${{ vars.ECS_HOST }}
+      ECS_USER: ${{ vars.ECS_USER }}
+      ECS_SSH_PORT: ${{ vars.ECS_SSH_PORT }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: ${{ inputs.artifact }}
+          path: ${{ runner.temp }}/release
+      - name: Require deployment to be enabled
+        env:
+          ENABLED: ${{ vars.ECS_REVIEW_DEPLOY_ENABLED }}
+        run: |
+          if [[ $ENABLED != true ]]; then
+            echo '::error::ECS deployment is off. A repository admin sets ECS_REVIEW_DEPLOY_ENABLED=true (docs/ops/aliyun-review.md).'
+            exit 1
+          fi
+      - name: Verify the archive on the server without changing it
+        env:
+          ECS_SSH_KEY: ${{ secrets.ECS_SSH_KEY }}
+          ECS_KNOWN_HOSTS: ${{ secrets.ECS_KNOWN_HOSTS }}
+        run: bash infra/ecs/deploy-over-ssh.sh "$RUNNER_TEMP/release/release.tar.gz" "$RR_SHA" rr-preflight
+      - name: Back up the database, migrate and start the release
+        env:
+          ECS_SSH_KEY: ${{ secrets.ECS_SSH_KEY }}
+          ECS_KNOWN_HOSTS: ${{ secrets.ECS_KNOWN_HOSTS }}
+        run: bash infra/ecs/deploy-over-ssh.sh "$RUNNER_TEMP/release/release.tar.gz" "$RR_SHA" rr-deploy
+      - name: Check the public site serves this release
+        if: vars.ECS_REVIEW_URL != ''
+        env:
+          SITE: ${{ vars.ECS_REVIEW_URL }}
+        run: |
+          served=$(curl -fsS --retry 5 --retry-all-errors --retry-delay 3 --max-time 10 "${SITE%/}/release.txt")
+          if [[ $served != "$RR_SHA" ]]; then
+            echo "::error::$SITE serves $served, expected $RR_SHA."
+            exit 1
+          fi
+      - name: Summary
+        run: |
+          {
+            echo "### $RR_LABEL is live on the ECS Review environment"
+            echo
+            echo "Commit \`$RR_SHA\`. Before migrating, the server saved a database archive (infra/ecs/deploy.sh)."
+            echo "The next automatic deployment from main replaces this version."
+          } >> "$GITHUB_STEP_SUMMARY"

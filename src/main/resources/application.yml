@@ -3,8 +3,10 @@ spring:
     name: room-reservation
   flyway:
     # The demo seed (db/seed, repeatable) is optional per environment; a database that once ran
-    # it must still start without the seed profile. Versioned schema migrations stay strict.
-    ignore-migration-patterns: "repeatable:missing"
+    # it must still start without the seed profile. A rolled-back release must start on a schema a
+    # newer release already extended ("*:future", Flyway's own default, which this list replaces).
+    # Changed, failed or missing versioned migrations still stop startup.
+    ignore-migration-patterns: "*:future,repeatable:missing"
 
 server:
   # Containers set SERVER_ADDRESS=0.0.0.0; local development stays on loopback.

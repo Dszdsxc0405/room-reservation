@@ -8,5 +8,5 @@ RUN useradd --system --uid 10001 app
 USER app
 COPY target/room-reservation-*.jar /opt/app/app.jar
 EXPOSE 8080
-# Readiness is checked from the host by scripts/deploy/deploy.sh (the JRE image has no curl/wget).
+# The JRE image has no curl/wget; check readiness from the host at /actuator/health/readiness.
 ENTRYPOINT ["java", "-XX:MaxRAMPercentage=75", "-jar", "/opt/app/app.jar"]
