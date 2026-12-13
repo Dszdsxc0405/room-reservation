@@ -17,7 +17,9 @@ import java.time.LocalTime;
 import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.Base64;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -50,6 +52,8 @@ class CrossModuleHttpIT {
     private final ObjectMapper json = new ObjectMapper();
     private final HttpClient http = HttpClient.newHttpClient();
     private final String room = "it-" + UUID.randomUUID().toString().substring(0, 8);
+    private final List<String> operations = new ArrayList<>();
+    private final String deputy = room + "-admin";
     private final LocalDate tomorrow = LocalDate.now(SCHOOL).plusDays(1);
 
     @BeforeEach
@@ -83,6 +87,7 @@ class CrossModuleHttpIT {
         jdbc.update("DELETE FROM d_audit_log WHERE subject_id IN (SELECT id::text FROM m3_repair_order WHERE room_id = ?)", room);
         jdbc.update("DELETE FROM m1_no_show_violation WHERE booking_id IN (SELECT booking_id FROM m1_booking WHERE room_id = ?)", room);
         jdbc.update("DELETE FROM m1_booking WHERE room_id = ?", room);
+        jdbc.update("DELETE FROM m1_management_source WHERE room_id = ?", room);
         jdbc.update("DELETE FROM m1_seat_restriction WHERE room_id = ?", room);
         jdbc.update("DELETE FROM m1_seat_coord_lock WHERE room_id = ?", room);
         jdbc.update("DELETE FROM m1_room_coord_lock WHERE room_id = ?", room);
@@ -91,6 +96,17 @@ class CrossModuleHttpIT {
         jdbc.update("DELETE FROM m2_invalidation WHERE room_id = ?", room);
         jdbc.update("DELETE FROM m3_repair_history WHERE order_id IN (SELECT id FROM m3_repair_order WHERE room_id = ?)", room);
         jdbc.update("DELETE FROM m3_repair_order WHERE room_id = ?", room);
+        jdbc.update("DELETE FROM d_management_plan WHERE room_id = ?", room);
+        for (String id : operations) {
+            jdbc.update("DELETE FROM d_audit_log WHERE module = 'D' AND subject_id = ?", id);
+            jdbc.update("DELETE FROM d_management_operation WHERE operation_id = ?", id);
+        }
+        removeResources();
+        jdbc.update("DELETE FROM d_user_role WHERE user_id = ?", deputy);
+        jdbc.update("DELETE FROM d_user WHERE user_id = ?", deputy);
+    }
+
+    private void removeResources() {
         jdbc.update("DELETE FROM d_room_grant WHERE room_id = ?", room);
         jdbc.update("DELETE FROM d_seat WHERE room_id = ?", room);
         jdbc.update("DELETE FROM d_room WHERE room_id = ?", room);
@@ -213,6 +229,192 @@ class CrossModuleHttpIT {
         assertNull(jdbc.queryForObject("SELECT checked_in_at FROM m1_booking WHERE booking_id = ?", Instant.class, onSeat));
     }
 
+    /** AC-11/13: registration and outlet edits must change student search and eligibility. */
+    @Test
+    void registrationAndOutletChangesReachSeatSearch() throws Exception {
+        removeResources();
+        manage("sysadmin", "CREATE_ROOM", Map.of("roomId", room, "code", room, "name", "自习室",
+                "opensAt", "08:00", "closesAt", "22:00", "userId", "sysadmin"), 403);
+        call("GET", "/api/management", "student1", null, 403);
+        manage("sysadmin", "CREATE_ROOM", Map.of("roomId", room, "code", room, "name", "自习室",
+                "department", "cs", "opensAt", "08:00", "closesAt", "22:00", "userId", "roomadmin"), 200);
+        var seat = Map.of("roomId", room, "seatId", "A", "code", room + "-A", "powerOutlet", false);
+        manage("roomadmin", "CREATE_SEAT", seat, 200);
+        manage("roomadmin", "CREATE_SEAT", Map.of("roomId", room, "seatId", "B", "code", room + "-A",
+                "powerOutlet", true), 409);
+        assertEquals(List.of("A"), roomSeats("student1", 10, 11));
+        assertTrue(roomSeats("student2", 10, 11).isEmpty());
+        book("student2", "A", 10, 11, 403);
+        assertTrue(roomSeats("student1", 10, 11, true).isEmpty());
+        manage("roomadmin", "UPDATE_SEAT", Map.of("roomId", room, "seatId", "A", "code", room + "-A",
+                "powerOutlet", true), 200);
+        assertEquals(List.of("A"), roomSeats("student1", 10, 11, true));
+    }
+
+    /** AC-16: a handover changes who may review the already pending application. */
+    @Test
+    void grantHandoverProtectsTheLastAdministratorAndRechecksExistingWork() throws Exception {
+        jdbc.update("INSERT INTO d_user(user_id, display_name, kind, password_hash) "
+                + "SELECT ?, 'Deputy', 'STAFF', password_hash FROM d_user WHERE user_id = 'teacher'", deputy);
+        var former = Map.of("roomId", room, "userId", "roomadmin", "role", "ROOM_ADMIN");
+        var next = Map.of("roomId", room, "userId", deputy, "role", "ROOM_ADMIN");
+        String application = text(submitApplication("teacher", 12, 13, 201).get("id"));
+        manage("sysadmin", "REVOKE_ROOM", former, 409);
+        manage("sysadmin", "GRANT_ROLE", Map.of("userId", "sysadmin", "role", "ROOM_ADMIN"), 403);
+        manage("sysadmin", "GRANT_ROLE", Map.of("userId", deputy, "role", "ROOM_ADMIN"), 200);
+        manage("roomadmin", "GRANT_ROOM", next, 403);
+        manage(deputy, "CLOSE", Map.of("roomId", room), 403);
+        manage("sysadmin", "GRANT_ROOM", next, 200);
+        manage("sysadmin", "REVOKE_ROOM", former, 200);
+        review(application, "roomadmin", "ROOM_REVIEW", 403);
+        assertEquals("SYSTEM_REVIEW", review(application, deputy, "ROOM_REVIEW", 200));
+    }
+
+    /** AC-15: reducing either limit preserves committed uses but rejects new overlong requests. */
+    @Test
+    void lowerLimitsApplyToNewRequestsAndPendingFinalReviews() throws Exception {
+        JsonNode policy = call("GET", "/api/management", "sysadmin", null, 200).get("policy");
+        String approved = approve(8, 16);
+        String booking = book("student1", "S1", 16, 20, 201);
+        String pending = text(submitApplication("teacher", 16, 22, 201).get("id"));
+        review(pending, "roomadmin", "ROOM_REVIEW", 200);
+        var limits = Map.of("personalMaxHours", 3, "roomMaxHours", 4);
+        manage("roomadmin", "LIMITS", limits, 403);
+        try {
+            manage("sysadmin", "LIMITS", limits, 200);
+            assertEquals("ACTIVE", bookingStatus(booking));
+            assertEquals("APPROVED", applicationState(approved));
+            book("student2", "S2", 16, 20, 400);
+            book("student2", "S2", 16, 19, 201);
+            submitApplication("teacher", 16, 22, 400);
+            review(pending, "sysadmin", "SYSTEM_REVIEW", 400);
+            assertEquals("SYSTEM_REVIEW", applicationState(pending));
+        } finally {
+            manage("sysadmin", "LIMITS", Map.of("personalMaxHours", policy.get("personalMaxHours").asInt(),
+                    "roomMaxHours", policy.get("roomMaxHours").asInt()), 200);
+        }
+    }
+
+    /** AC-36: commit the M1/M2 effects once at save time, and never revive them on withdrawal. */
+    @Test
+    void shortenedHoursCancelOnlyConflictsAndReplayWithoutDuplicateNotices() throws Exception {
+        String earlier = book("student1", "S1", 9, 10, 201);
+        String booking = book("student1", "S2", 17, 18, 201);
+        String approved = approve(14, 16);
+        String pending = text(submitApplication("teacher", 19, 20, 201).get("id"));
+        String body = command("HOURS", Map.of("roomId", room, "effectiveAt", at(12).toString(),
+                "opensAt", "08:00", "closesAt", "14:00"));
+        call("POST", "/api/management", "roomadmin", body, 200);
+        var replay = call("POST", "/api/management", "roomadmin", body, 200);
+        call("POST", "/api/management", "roomadmin", body.replace("14:00", "15:00"), 409);
+        assertEquals("ACTIVE", bookingStatus(earlier));
+        assertEquals("CANCELLED", bookingStatus(booking));
+        assertEquals("CANCELLED", applicationState(approved));
+        assertEquals("REVOKED", applicationState(pending));
+        assertEquals(0, count("SELECT count(*) FROM m1_no_show_violation WHERE booking_id = ?", booking));
+        assertEquals(1, count("SELECT count(*) FROM d_in_app_notice WHERE subject_id = ?", booking));
+        assertTrue(roomSeats("student2", 17, 18).isEmpty());
+        assertFalse(roomSeats("student2", 13, 14).isEmpty());
+        submitApplication("teacher", 19, 20, 400);
+        List<String> plans = new ArrayList<>();
+        for (var plan : replay.get("plans")) {
+            if (room.equals(text(plan.get("roomId")))) plans.add(text(plan.get("id")));
+        }
+        assertEquals(1, plans.size());
+        manage("roomadmin", "CANCEL_PLAN", Map.of("roomId", room, "planId", plans.getFirst()), 200);
+        assertEquals("CANCELLED", bookingStatus(booking));
+        assertEquals("CANCELLED", applicationState(approved));
+        assertEquals("REVOKED", applicationState(pending));
+        book("student1", "S2", 17, 18, 201);
+        book("student2", "S1", 14, 16, 201);
+    }
+
+    @Test
+    void immediateClosurePreservesStartedUseAndCheckInWindow() throws Exception {
+        jdbc.update("""
+                INSERT INTO m1_booking (booking_id, student_id, room_id, seat_id, starts_at, ends_at,
+                                        use_local_date, created_at, checked_in_at)
+                SELECT ? || seat, ? || seat, ?, seat, now() - interval '1 minute', now() + interval '59 minutes',
+                       (now() AT TIME ZONE 'Asia/Shanghai')::date, now() - interval '1 hour',
+                       CASE WHEN seat = 'S1' THEN now() END
+                FROM (VALUES ('S1'), ('S2')) AS fixture(seat)
+                """, room, room, room);
+        String future = book("student1", "S3", 10, 11, 201);
+        manage("roomadmin", "CLOSE", Map.of("roomId", room), 200);
+        assertEquals("ACTIVE", bookingStatus(room + "S1"));
+        assertEquals("ACTIVE", bookingStatus(room + "S2"));
+        assertEquals("CANCELLED", bookingStatus(future));
+        assertTrue(roomSeats("student1", 10, 11).isEmpty());
+        manage("roomadmin", "RESTORE", Map.of("roomId", room), 200);
+        assertEquals("CANCELLED", bookingStatus(future));
+        book("student1", "S3", 10, 11, 201);
+    }
+
+    @Test
+    void scheduledSeatRetirementLeavesOtherSeatsAndRoomApplicationsIntact() throws Exception {
+        String before = book("student1", "S1", 9, 10, 201);
+        String after = book("student1", "S1", 13, 14, 201);
+        String other = book("student2", "S2", 13, 14, 201);
+        String approved = approve(15, 16);
+        String pending = text(submitApplication("teacher", 16, 17, 201).get("id"));
+        manage("roomadmin", "RETIRE_SEAT", Map.of("roomId", room, "seatId", "S1",
+                "effectiveAt", at(12).toString()), 200);
+        assertEquals("ACTIVE", bookingStatus(before));
+        assertEquals("ACTIVE", bookingStatus(other));
+        assertEquals("CANCELLED", bookingStatus(after));
+        assertTrue(roomSeats("student1", 11, 12).contains("S1"));
+        assertFalse(roomSeats("student1", 12, 13).contains("S1"));
+        assertEquals("APPROVED", applicationState(approved));
+        assertEquals("ROOM_REVIEW", applicationState(pending));
+        var detail = call("GET", "/api/room-applications/" + pending, "teacher", null, 200);
+        assertEquals("[\"S1\"]", detail.get("unavailableSeats").toString());
+    }
+
+    @Test
+    void restoringRoomRequiresCoverageAndRetiredSeatsCannotBeReported() throws Exception {
+        var grant = Map.of("userId", "roomadmin", "roomId", room, "role", "ROOM_ADMIN");
+        manage("roomadmin", "CLOSE", Map.of("roomId", room), 200);
+        manage("sysadmin", "REVOKE_ROOM", grant, 200);
+        manage("sysadmin", "RESTORE", Map.of("roomId", room), 409);
+        manage("sysadmin", "GRANT_ROOM", grant, 200);
+        manage("roomadmin", "RESTORE", Map.of("roomId", room), 200);
+        manage("roomadmin", "RETIRE_SEAT", Map.of("roomId", room, "seatId", "S1"), 200);
+        call("POST", "/api/repairs", "student1",
+                json.writeValueAsString(Map.of("roomId", room, "seatId", "S1", "description", "插座损坏")), 400);
+        assertFalse(call("GET", "/api/rooms/" + room, "student1", null, 200)
+                .get("seats").get(0).get("active").asBoolean());
+    }
+
+    private String command(String action, Map<String, ?> fields) {
+        String id = UUID.randomUUID().toString();
+        operations.add(id);
+        var body = new HashMap<String, Object>(fields);
+        body.put("operationId", id);
+        body.put("action", action);
+        return json.writeValueAsString(body);
+    }
+
+    private void manage(String actor, String action, Map<String, ?> fields, int expected) throws Exception {
+        call("POST", "/api/management", actor, command(action, fields), expected);
+    }
+
+    private String approve(int from, int to) throws Exception {
+        String id = text(submitApplication("teacher", from, to, 201).get("id"));
+        review(id, "roomadmin", "ROOM_REVIEW", 200);
+        assertEquals("APPROVED", review(id, "sysadmin", "SYSTEM_REVIEW", 200));
+        return id;
+    }
+
+    private String review(String id, String actor, String stage, int expected) throws Exception {
+        var result = call("POST", "/api/room-applications/" + id + "/review", actor,
+                json.writeValueAsString(Map.of("stage", stage, "approve", true)), expected);
+        return text(result.get("state"));
+    }
+
+    private String applicationState(String id) throws Exception {
+        return text(call("GET", "/api/room-applications/" + id, "teacher", null, 200).get("state"));
+    }
+
     private String book(String student, String seat, int fromHour, int toHour, int expected) throws Exception {
         var body = "{\"roomId\":\"" + room + "\",\"seatId\":\"" + seat + "\",\"start\":\"" + at(fromHour)
                 + "\",\"end\":\"" + at(toHour) + "\"}";
@@ -226,7 +428,12 @@ class CrossModuleHttpIT {
     }
 
     private List<String> roomSeats(String student, int fromHour, int toHour) throws Exception {
-        var seats = call("GET", "/api/seats?start=" + at(fromHour) + "&end=" + at(toHour), student, null, 200);
+        return roomSeats(student, fromHour, toHour, false);
+    }
+
+    private List<String> roomSeats(String student, int fromHour, int toHour, boolean outlet) throws Exception {
+        var seats = call("GET", "/api/seats?start=" + at(fromHour) + "&end=" + at(toHour)
+                + "&outlet=" + outlet, student, null, 200);
         var found = new ArrayList<String>();
         for (JsonNode seat : seats) {
             if (room.equals(text(seat.get("roomId")))) found.add(text(seat.get("seatId")));

@@ -1,5 +1,8 @@
 package org.roomreservation.web;
 
+import org.roomreservation.platform.Management;
+import org.roomreservation.workflow.ManagementWorkflow;
+
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpSession;
 import java.time.Instant;
@@ -38,6 +41,7 @@ import org.springframework.web.server.ResponseStatusException;
 @Profile("web-demo")
 class WebDemoController {
     private static final String ACTOR = "demo-actor";
+    private final ManagementWorkflow management;
     private final AuthenticationPort authentication;
     private final ResourceFactsPort facts;
     private final SeatBookingPort bookings;
@@ -47,7 +51,8 @@ class WebDemoController {
     private final DemoClock clock;
 
     WebDemoController(AuthenticationPort authentication, ResourceFactsPort facts, SeatBookingPort bookings,
-                      RoomApplications applications, MaintenancePort repairs, InboxPort inbox, DemoClock clock) {
+                      RoomApplications applications, MaintenancePort repairs, InboxPort inbox, DemoClock clock, ManagementWorkflow management) {
+        this.management = management;
         this.authentication = authentication;
         this.facts = facts;
         this.bookings = bookings;
@@ -229,6 +234,11 @@ class WebDemoController {
         return value.strip();
     }
 
+    @ExceptionHandler(org.springframework.dao.DataIntegrityViolationException.class)
+    ResponseEntity<Map<String, String>> duplicate() {
+        return failure(HttpStatus.CONFLICT, "CONFLICT", "编号已存在或变更与现有数据冲突");
+    }
+
     @ExceptionHandler(ResponseStatusException.class)
     ResponseEntity<Map<String, String>> httpError(ResponseStatusException error) {
         return failure(error.getStatusCode(), "HTTP_" + error.getStatusCode().value(), error.getReason());
@@ -275,4 +285,14 @@ class WebDemoController {
     record Review(State stage, Boolean approve) {}
     record RepairForm(UUID operationId, String roomId, String seatId, String description) {}
     record RepairAction(String technician, String detail, Boolean passed) {}
+
+    @GetMapping("/management")
+    Management.Snapshot management(HttpServletRequest request) {
+        return management.read(user(request).id());
+    }
+
+    @PostMapping("/management")
+    Management.Snapshot change(HttpServletRequest request, @RequestBody Management.Command command) {
+        return management.execute(user(request).id(), command);
+    }
 }

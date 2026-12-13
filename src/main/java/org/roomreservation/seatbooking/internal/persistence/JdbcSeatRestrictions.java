@@ -1,5 +1,7 @@
 package org.roomreservation.seatbooking.internal.persistence;
 
+import java.sql.ResultSet;
+import java.sql.SQLException;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.time.InstantSource;
@@ -8,6 +10,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.function.BiPredicate;
 import org.roomreservation.platform.InAppNoticePort;
 import org.roomreservation.platform.NoticeEvent;
 import org.roomreservation.seatbooking.SeatRestrictionPort;
@@ -75,6 +78,51 @@ public final class JdbcSeatRestrictions implements SeatRestrictionPort {
     }
 
     @Override
+    public void applyManagementChange(String operationId, String roomId, String seatId, Instant effectiveAt,
+                                      Instant now, String actorId, BiPredicate<Instant, Instant> conflicts) {
+        requireTransaction();
+        int inserted = jdbc.update("""
+                INSERT INTO m1_management_source (plan_id, room_id, seat_id, effective_at, actor_id)
+                VALUES (?, ?, ?, ?, ?) ON CONFLICT (plan_id) DO NOTHING
+                """, operationId, roomId, seatId, Timestamp.from(effectiveAt), actorId);
+        if (inserted == 0) {
+            boolean samePlan = Boolean.TRUE.equals(jdbc.queryForObject("""
+                    SELECT room_id = ? AND seat_id IS NOT DISTINCT FROM CAST(? AS text)
+                           AND effective_at = ? AND actor_id = ?
+                    FROM m1_management_source WHERE plan_id = ?
+                    """, Boolean.class, roomId, seatId, Timestamp.from(effectiveAt), actorId, operationId));
+            if (!samePlan) throw new IllegalStateException("Management plan ID reused with different facts");
+            return;
+        }
+        // A plan changes future availability only. Already started bookings keep their check-in
+        // window and continue through the ordinary timeout process.
+        var candidates = jdbc.query("""
+                SELECT booking_id, student_id, starts_at, ends_at FROM m1_booking
+                WHERE room_id = ? AND status = 'ACTIVE' AND starts_at > ? AND ends_at > ?
+                  AND (CAST(? AS text) IS NULL OR seat_id = ?)
+                ORDER BY booking_id FOR UPDATE
+                """, JdbcSeatRestrictions::affectedBooking,
+                roomId, Timestamp.from(now), Timestamp.from(effectiveAt), seatId, seatId);
+        for (var booking : candidates) {
+            if (!conflicts.test(booking.start(), booking.end())) continue;
+            cancel(booking, seatId == null ? "OPENING_CHANGE" : "SEAT_RETIREMENT",
+                    seatId == null ? "D_ROOM_PLAN" : "D_SEAT_RETIREMENT", operationId, operationId,
+                    seatId == null ? "你的座位预约因教室开放安排变更已取消，不记违约。"
+                            : "你的座位预约因座位注销已取消，不记违约。", now);
+        }
+    }
+
+    @Override
+    public void releaseManagementChange(String operationId, String roomId, String seatId, Instant now) {
+        requireTransaction();
+        int matched = jdbc.update("""
+                UPDATE m1_management_source SET released_at = COALESCE(released_at, ?)
+                WHERE plan_id = ? AND room_id = ? AND seat_id IS NOT DISTINCT FROM CAST(? AS text)
+                """, Timestamp.from(now), operationId, roomId, seatId);
+        if (matched != 1) throw new IllegalStateException("Management plan source not found");
+    }
+
+    @Override
     public void release(Source source, Target target, String actorId) {
         requireTransaction();
         if (store.release(storeSource(source), storeTarget(target), clock.instant()).isEmpty()) {
@@ -116,36 +164,39 @@ public final class JdbcSeatRestrictions implements SeatRestrictionPort {
         if (command.source().type() == SourceType.M2_APPROVAL) {
             // BP-06 AC-18/29: only future bookings that overlap the approved interval.
             return jdbc.query("""
-                    SELECT booking_id, student_id, starts_at FROM m1_booking
+                    SELECT booking_id, student_id, starts_at, ends_at FROM m1_booking
                     WHERE status = 'ACTIVE' AND room_id = ? AND starts_at > ?
                       AND tstzrange(starts_at, ends_at, '[)') && tstzrange(?, ?, '[)')
                     ORDER BY booking_id FOR UPDATE
-                    """, (rs, i) -> new AffectedBooking(rs.getString(1), rs.getString(2),
-                    rs.getTimestamp(3).toInstant()), target.roomId(), Timestamp.from(now),
+                    """, JdbcSeatRestrictions::affectedBooking, target.roomId(), Timestamp.from(now),
                     Timestamp.from(command.start()), Timestamp.from(command.end()));
         }
         // BP-07 AC-21: future bookings and started bookings that are not checked in; checked-in use is kept.
         return jdbc.query("""
-                SELECT booking_id, student_id, starts_at FROM m1_booking
+                SELECT booking_id, student_id, starts_at, ends_at FROM m1_booking
                 WHERE status = 'ACTIVE' AND checked_in_at IS NULL AND room_id = ?
                   AND (CAST(? AS text) IS NULL OR seat_id = ?) AND ends_at > ?
                 ORDER BY booking_id FOR UPDATE
-                """, (rs, i) -> new AffectedBooking(rs.getString(1), rs.getString(2),
-                rs.getTimestamp(3).toInstant()), target.roomId(), target.seatId(), target.seatId(),
+                """, JdbcSeatRestrictions::affectedBooking, target.roomId(), target.seatId(), target.seatId(),
                 Timestamp.from(now));
     }
 
     private void cancelForSource(AffectedBooking booking, Source source, String operationId, Instant now) {
         String reason = source.type() == SourceType.M2_APPROVAL ? "ROOM_APPROVAL" : "REPAIR";
+        String content = source.type() == SourceType.M2_APPROVAL
+                ? "你的座位预约因整间教室获批使用已取消，不记违约。"
+                : "你的座位预约因教室或座位报修已取消，不记违约。";
+        cancel(booking, reason, source.type().name(), source.id(), operationId, content, now);
+    }
+
+    private void cancel(AffectedBooking booking, String reason, String sourceType, String sourceId,
+                        String operationId, String content, Instant now) {
         int updated = jdbc.update("""
                 UPDATE m1_booking SET status = 'CANCELLED', cancelled_at = ?, cancel_reason = ?,
                     cancel_source_type = ?, cancel_source_id = ?
                 WHERE booking_id = ? AND status = 'ACTIVE'
-                """, Timestamp.from(now), reason, source.type().name(), source.id(), booking.id());
+                """, Timestamp.from(now), reason, sourceType, sourceId, booking.id());
         if (updated != 1) throw new IllegalStateException("Locked booking could not be cancelled");
-        String content = source.type() == SourceType.M2_APPROVAL
-                ? "你的座位预约因整间教室获批使用已取消，不记违约。"
-                : "你的座位预约因教室或座位报修已取消，不记违约。";
         notices.enqueue(new NoticeEvent(operationId, "m1-cancel-" + booking.id(), "BOOKING_CANCELLED",
                 "SEAT_BOOKING", booking.id(), booking.studentId(), content, now));
     }
@@ -183,5 +234,10 @@ public final class JdbcSeatRestrictions implements SeatRestrictionPort {
         }
     }
 
-    private record AffectedBooking(String id, String studentId, Instant start) {}
+    private static AffectedBooking affectedBooking(ResultSet row, int index) throws SQLException {
+        return new AffectedBooking(row.getString("booking_id"), row.getString("student_id"),
+                row.getTimestamp("starts_at").toInstant(), row.getTimestamp("ends_at").toInstant());
+    }
+
+    private record AffectedBooking(String id, String studentId, Instant start, Instant end) {}
 }

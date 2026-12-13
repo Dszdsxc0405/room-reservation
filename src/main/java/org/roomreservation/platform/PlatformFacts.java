@@ -58,4 +58,10 @@ public interface PlatformFacts {
 
     /** Active users that currently hold the role. */
     List<String> usersWithRole(Role role);
+
+    Room schedule(Room room, Instant at);
+
+    List<Seat> seatsAt(String roomId, Instant at);
+
+    boolean seatAvailable(String roomId, String seatId, Instant start, Instant end);
 }

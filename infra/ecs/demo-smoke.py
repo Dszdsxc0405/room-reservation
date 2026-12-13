@@ -123,3 +123,15 @@ for _ in range(12):
     time.sleep(.5)
 assert len(msgs) == 2, msgs
 print('BP-07: scoped restriction, room approval cancellation, protected use, repair, source release and inbox passed', flush=True)
+
+# The web-demo session and student search must consume the same D facts.
+call(alice, '/management', expected=403)
+assert call(system_admin, '/management')['systemAdmin']
+assert not call(room_admin, '/management')['systemAdmin']
+assert 'A02' not in {row['seatId'] for row in seats(alice, noon, True)}
+change = {'operationId': new_id(), 'action': 'UPDATE_SEAT', 'roomId': 'library',
+          'seatId': 'A02', 'code': 'A02', 'powerOutlet': True}
+call(room_admin, '/management', change)
+assert 'A02' in {row['seatId'] for row in seats(alice, noon, True)}
+call(room_admin, '/management', change | {'operationId': new_id(), 'powerOutlet': False})
+print('BP-03/05: management permissions and live outlet filtering passed', flush=True)

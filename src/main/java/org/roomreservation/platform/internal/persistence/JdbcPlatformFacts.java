@@ -11,6 +11,8 @@ import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 import org.roomreservation.platform.AuditPort;
+import org.roomreservation.platform.Management.Action;
+import org.roomreservation.platform.Management.Plan;
 import org.roomreservation.platform.PlatformFacts;
 import org.roomreservation.platform.UserAccounts;
 import org.springframework.context.annotation.Lazy;
@@ -84,8 +86,70 @@ public class JdbcPlatformFacts implements PlatformFacts, AuditPort, UserAccounts
         var localStart = start.atZone(zone);
         var localEnd = end.atZone(zone);
         if (!localStart.toLocalDate().equals(localEnd.toLocalDate())) return false;
-        return !localStart.toLocalTime().isBefore(room.get().opensAt())
-                && !localEnd.toLocalTime().isAfter(room.get().closesAt());
+        Room schedule = room.get();
+        Instant cursor = start;
+        for (Plan plan : plans(roomId, end)) {
+            if (plan.effectiveAt().isAfter(cursor)) {
+                if (!covers(schedule, cursor, plan.effectiveAt(), zone)) return false;
+                cursor = plan.effectiveAt();
+            }
+            schedule = apply(schedule, plan);
+        }
+        return covers(schedule, cursor, end, zone);
+    }
+
+    private boolean covers(Room room, Instant start, Instant end, ZoneId zone) {
+        return room.active() && !start.atZone(zone).toLocalTime().isBefore(room.opensAt())
+                && !end.atZone(zone).toLocalTime().isAfter(room.closesAt());
+    }
+
+    @Override
+    public Room schedule(Room room, Instant at) {
+        if (!room.active()) return room;
+        for (Plan plan : plans(room.roomId(), at.plusNanos(1000))) {
+            if (!plan.effectiveAt().isAfter(at)) room = apply(room, plan);
+        }
+        return room;
+    }
+
+    private Room apply(Room room, Plan plan) {
+        boolean hours = plan.kind() == Action.HOURS;
+        boolean active = hours ? room.active() : plan.kind() == Action.RESTORE;
+        return new Room(room.roomId(), room.code(), room.name(), room.department(), active,
+                hours ? plan.opensAt() : room.opensAt(), hours ? plan.closesAt() : room.closesAt());
+    }
+
+    private List<Plan> plans(String roomId, Instant end) {
+        return jdbc.query("""
+                SELECT * FROM d_management_plan WHERE room_id = ? AND cancelled_at IS NULL
+                AND seat_id IS NULL
+                AND effective_at < ? ORDER BY effective_at, sequence_no
+                """, JdbcPlatformFacts::plan, roomId, Timestamp.from(end));
+    }
+
+    static Plan plan(ResultSet rs, int row) throws SQLException {
+        return new Plan(rs.getString("id"), rs.getString("room_id"), rs.getString("seat_id"),
+                Action.valueOf(rs.getString("kind")), rs.getTimestamp("effective_at").toInstant(),
+                rs.getObject("opens_at", LocalTime.class), rs.getObject("closes_at", LocalTime.class));
+    }
+
+    @Override
+    public List<Seat> seatsAt(String roomId, Instant at) {
+        var retired = new java.util.HashSet<>(jdbc.queryForList("""
+                SELECT seat_id FROM d_management_plan WHERE room_id=? AND seat_id IS NOT NULL
+                AND cancelled_at IS NULL AND effective_at <= ?
+                """, String.class, roomId, Timestamp.from(at)));
+        return seats(roomId).stream().map(s -> retired.contains(s.seatId())
+                ? new Seat(roomId, s.seatId(), s.code(), s.powerOutlet(), false) : s).toList();
+    }
+
+    @Override
+    public boolean seatAvailable(String roomId, String seatId, Instant start, Instant end) {
+        return seat(roomId, seatId).filter(Seat::active).isPresent() && Boolean.TRUE.equals(
+                jdbc.queryForObject("""
+                    SELECT NOT EXISTS (SELECT 1 FROM d_management_plan
+                        WHERE room_id = ? AND seat_id = ? AND cancelled_at IS NULL AND effective_at < ?)
+                    """, Boolean.class, roomId, seatId, Timestamp.from(end)));
     }
 
     @Override

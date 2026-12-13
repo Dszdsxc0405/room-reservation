@@ -32,7 +32,7 @@ final class PlatformSeatFacts implements SeatAvailabilityFacts {
         return platform.rooms().stream()
                 .filter(room -> visible(room, student) && platform.isOpen(room.roomId(), start, end))
                 .flatMap(room -> platform.seats(room.roomId()).stream())
-                .filter(PlatformFacts.Seat::active)
+                .filter(seat -> seat.active() && platform.seatAvailable(seat.roomId(), seat.seatId(), start, end))
                 .map(seat -> new Seat(seat.roomId(), seat.seatId(), seat.powerOutlet()))
                 .toList();
     }
@@ -42,11 +42,10 @@ final class PlatformSeatFacts implements SeatAvailabilityFacts {
         // These reads run inside M1's booking transaction, so D takes share locks until commit.
         var student = student(studentId);
         var room = platform.room(roomId);
-        var seat = platform.seat(roomId, seatId);
         boolean open = platform.isOpen(roomId, start, end);
         var policy = currentPolicy();
         boolean eligible = student.isPresent() && room.isPresent() && visible(room.get(), student.get())
-                && seat.isPresent() && seat.get().active() && open;
+                && open && platform.seatAvailable(roomId, seatId, start, end);
         return decisionAt -> eligible ? Optional.of(policy) : Optional.empty();
     }
 

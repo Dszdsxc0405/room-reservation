@@ -14,3 +14,7 @@ room-reservation:
   m3:
     enabled: true
     scan-delay: 2000
+
+spring:
+  flyway:
+    locations: classpath:db/migration,classpath:db/web-demo

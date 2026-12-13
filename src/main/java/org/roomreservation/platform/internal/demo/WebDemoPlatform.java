@@ -1,7 +1,8 @@
 package org.roomreservation.platform.internal.demo;
 
 import java.time.Instant;
-import java.time.LocalTime;
+import java.time.Clock;
+import org.roomreservation.platform.PlatformFacts;
 import java.time.ZoneId;
 import java.util.List;
 import java.util.Optional;
@@ -19,13 +20,15 @@ import org.springframework.jdbc.core.JdbcTemplate;
 @Profile("web-demo")
 class WebDemoPlatform {
     @Bean
-    ResourceFactsPort webDemoResources() {
-        return new FixtureResources();
+    ResourceFactsPort webDemoResources(PlatformFacts facts, Clock clock) {
+        return new FixtureResources(facts, clock);
     }
 
     @Bean
     AuthenticationPort webDemoAuthentication(ResourceFactsPort resources) {
-        return (username, password) -> "demo".equals(password) ? resources.actor(username) : Optional.empty();
+        return (username, password) -> "demo".equals(password) && username != null
+                && List.of("student", "student2", "staff", "room-admin", "system-admin", "technician").contains(username)
+                ? resources.actor(username) : Optional.empty();
     }
 
     @Bean
@@ -52,49 +55,45 @@ class WebDemoPlatform {
                 row.getTimestamp(3).toInstant()), actor);
     }
 
-    private static final class FixtureResources implements ResourceFactsPort {
-        private final List<Actor> people = List.of(
-                new Actor("student", "陈同学", Role.STUDENT, "计算机学院"),
-                new Actor("student2", "林同学", Role.STUDENT, "外语学院"),
-                new Actor("staff", "周老师", Role.STAFF, null),
-                new Actor("room-admin", "教室管理员", Role.ROOM_ADMIN, null),
-                new Actor("system-admin", "系统管理员", Role.SYSTEM_ADMIN, null),
-                new Actor("technician", "维修员", Role.TECHNICIAN, null));
-
-        private final List<Room> catalogue = List.of(
-                new Room("library", "图书馆自习室", null, List.of(
-                        new Seat("A01", "A01", true), new Seat("A02", "A02", false),
-                        new Seat("A03", "A03", true))),
-                new Room("science", "计算机学院自习室", "计算机学院", List.of(
-                        new Seat("B01", "B01", true), new Seat("B02", "B02", false))));
-
+    private record FixtureResources(PlatformFacts facts, Clock clock) implements ResourceFactsPort {
         @Override public Optional<Actor> actor(String id) {
-            return people.stream().filter(actor -> actor.id().equals(id)).findFirst();
+            return facts.actor(id).map(person -> {
+                Role role = person.has(PlatformFacts.Role.SYSTEM_ADMIN) ? Role.SYSTEM_ADMIN
+                        : person.has(PlatformFacts.Role.ROOM_ADMIN) ? Role.ROOM_ADMIN
+                        : person.has(PlatformFacts.Role.TECHNICIAN) ? Role.TECHNICIAN
+                        : Role.valueOf(person.kind().name());
+                return new Actor(id, person.displayName(), role, person.department());
+            });
         }
 
         @Override public Optional<Room> room(String id) {
-            return catalogue.stream().filter(room -> room.id().equals(id)).findFirst();
+            return facts.room(id).filter(PlatformFacts.Room::active).map(this::view);
         }
 
-        @Override public List<Room> rooms() { return catalogue; }
-        @Override public int personalMaxHours() { return 4; }
-        @Override public int roomMaxHours() { return 8; }
-        @Override public ZoneId schoolZone() { return ZoneId.of("Asia/Shanghai"); }
+        private Room view(PlatformFacts.Room room) {
+            var now = clock.instant();
+            return new Room(room.roomId(), room.name(), room.department(), facts.seatsAt(room.roomId(), now).stream()
+                    .filter(PlatformFacts.Seat::active)
+                    .map(s -> new Seat(s.seatId(), s.code(), s.powerOutlet())).toList());
+        }
 
+        @Override public List<Room> rooms() {
+            return facts.rooms().stream().filter(PlatformFacts.Room::active).map(this::view).toList();
+        }
+        @Override public int personalMaxHours() { return facts.policy().personalMaxHours(); }
+        @Override public int roomMaxHours() { return facts.policy().roomMaxHours(); }
+        @Override public ZoneId schoolZone() { return facts.policy().zone(); }
         @Override public boolean canManageRoom(String actor, String room) {
-            return room(room).isPresent() && actor(actor).isPresent() && actor.equals("room-admin");
+            return facts.hasRoomGrant(actor, room, PlatformFacts.Role.ROOM_ADMIN);
         }
-
         @Override public boolean allowsTechnician(String actor, String room) {
-            return room(room).isPresent() && "technician".equals(actor);
+            return facts.hasRoomGrant(actor, room, PlatformFacts.Role.TECHNICIAN);
         }
-
         @Override public boolean open(String room, Instant start, Instant end) {
-            var localStart = start.atZone(schoolZone());
-            var localEnd = end.atZone(schoolZone());
-            return room(room).isPresent() && localStart.toLocalDate().equals(localEnd.toLocalDate())
-                    && !localStart.toLocalTime().isBefore(LocalTime.of(8, 0))
-                    && !localEnd.toLocalTime().isAfter(LocalTime.of(22, 0));
+            return facts.isOpen(room, start, end);
+        }
+        @Override public boolean seatAvailable(String room, String seat, Instant start, Instant end) {
+            return facts.seatAvailable(room, seat, start, end);
         }
     }
 }
