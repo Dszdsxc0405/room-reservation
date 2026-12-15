@@ -3,7 +3,10 @@ set -euo pipefail
 
 archive=${1:?Provide the tested release archive}
 sha=${2:?Provide the source commit SHA}
+# rr-preflight only verifies the archive on the server; rr-deploy also installs and starts it.
+mode=${3:-rr-deploy}
 [[ $sha =~ ^[0-9a-f]{40}$ ]]
+[[ $mode == rr-deploy || $mode == rr-preflight ]]
 [[ ${ECS_HOST:-} =~ ^[a-zA-Z0-9][a-zA-Z0-9.-]+$ ]]
 [[ ${ECS_USER:-} =~ ^[a-z_][a-z0-9_-]*$ ]]
 port=${ECS_SSH_PORT:-22}
@@ -22,4 +25,4 @@ digest=${digest%% *}
 ssh -F /dev/null -T -o BatchMode=yes -o IdentitiesOnly=yes -o ConnectTimeout=15 \
   -o StrictHostKeyChecking=yes -o "UserKnownHostsFile=$ssh_tmp/known_hosts" \
   -i "$ssh_tmp/key" -p "$port" "$ECS_USER@$ECS_HOST" \
-  "rr-deploy $sha $digest" < "$archive"
+  "$mode $sha $digest" < "$archive"

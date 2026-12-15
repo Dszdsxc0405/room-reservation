@@ -13,3 +13,4 @@ CI 的 `RR_WEB_BASE=/room-reservation/` 由 Vite 用于生成网页资源和 API
 - 发布前可用同一把专用 SSH 密钥发送 `rr-preflight <commit> <archive-sha256>`，将发布包通过标准输入传入。预检验证完整归档，且不会修改演示数据库或重启服务。
 - 让有权限的仓库管理员配置 GitHub 的 `aliyun-review` 环境并限制到 `main`，设置 `ECS_HOST`、`ECS_USER`、可选的 `ECS_SSH_PORT`，以及 `ECS_SSH_KEY`、`ECS_KNOWN_HOSTS`。联通确认后设置仓库变量 `ECS_REVIEW_DEPLOY_ENABLED=true`。
 - 每次发布检查 Flyway 历史、容器健康、反代首页与前端文件、演示账号登录以及网页的 `/release.txt`。后一项应与该次部署的提交 SHA 一致。
+- 人工的版本发布与回退（*Release*、*Rollback* 工作流）使用同一接收器、环境和部署锁，先发 `rr-preflight` 再发 `rr-deploy`，见[部署、发布与回退](部署与发布.md)。设置可选仓库变量 `ECS_REVIEW_URL` 后，流程还会核对公网 `release.txt`。

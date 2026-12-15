@@ -1,71 +1,101 @@
-name: Release to production
+name: Release
 
-# Manual only: the release owner checks the reviewed tag, its CI and the test deployment, then
-# starts this workflow. Required reviewers on the "production" environment add a second approval
-# where the GitHub plan supports it; otherwise the run record and the release note are the evidence.
+# Manual. Publishes the archive CI already built and validated for a tagged main commit as a GitHub
+# Release (kept for later rollbacks), then deploys it to ECS. Nothing is rebuilt here.
 on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Reviewed version tag on main, e.g. v0.2.0
+        description: Version tag on a main commit whose CI passed, for example v1.0.0
         required: true
+        type: string
 
 permissions:
   contents: read
 
+concurrency:
+  group: release-${{ inputs.tag }}
+  cancel-in-progress: false
+
 jobs:
-  promote:
-    name: Promote the tested image to the version tag
+  publish:
+    name: Publish ${{ inputs.tag }}
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     permissions:
-      contents: read
-      packages: write
+      contents: write   # create the GitHub Release
+      actions: read     # read the CI run's artifact
     outputs:
-      sha: ${{ steps.resolve.outputs.sha }}
+      sha: ${{ steps.tag.outputs.sha }}
+    env:
+      TAG: ${{ inputs.tag }}
+      GH_TOKEN: ${{ github.token }}
     steps:
+      - name: Run from main only
+        run: |
+          if [[ $GITHUB_REF != refs/heads/main ]]; then
+            echo '::error::Start this workflow from main; the ECS environment only accepts main.'
+            exit 1
+          fi
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: Resolve the tag and require it on main
-        id: resolve
-        env:
-          TAG: ${{ inputs.tag }}
+      - name: Resolve the tag to a commit on main
+        id: tag
         run: |
-          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "tag must look like v1.2.3"; exit 1; }
-          SHA=$(git rev-list -n 1 "refs/tags/$TAG")
-          git merge-base --is-ancestor "$SHA" origin/main || { echo "$TAG is not on main"; exit 1; }
-          echo "sha=$SHA" >> "$GITHUB_OUTPUT"
-      - name: Retag the image CI built for that commit (no rebuild)
+          [[ $TAG =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::Use a tag like v1.2.3, got $TAG."; exit 1; }
+          sha=$(git rev-parse --verify --quiet "refs/tags/$TAG^{commit}") || { echo "::error::Tag $TAG does not exist. Push it first."; exit 1; }
+          git merge-base --is-ancestor "$sha" origin/main || { echo "::error::$TAG points to $sha, which is not on main."; exit 1; }
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+      - name: Fetch the archive CI validated for that commit
         env:
-          TAG: ${{ inputs.tag }}
-          SHA: ${{ steps.resolve.outputs.sha }}
+          SHA: ${{ steps.tag.outputs.sha }}
         run: |
-          REPO="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/room-reservation"
-          echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
-          for part in app web; do
-            docker buildx imagetools create -t "$REPO-$part:$TAG" "$REPO-$part:sha-$SHA"
-          done
-
-  deploy-prod:
-    name: Deploy to production (rr-prod)
-    needs: promote
-    runs-on: [self-hosted, linux, rr-deploy]
-    environment: production
-    concurrency:
-      group: rr-deploy-host
-      cancel-in-progress: false
-    timeout-minutes: 30
-    permissions:
-      contents: read
-      packages: read
-    steps:
-      - uses: actions/checkout@v7
+          run=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow ci.yml --commit "$SHA" --event push \
+                --status success --limit 1 --json databaseId --jq '.[0].databaseId // empty')
+          if [[ -z $run ]]; then
+            echo "::error::No successful CI run on main for $SHA. Release a commit whose CI passed after it was merged."
+            exit 1
+          fi
+          if ! gh run download "$run" --repo "$GITHUB_REPOSITORY" -n "review-release-$SHA" -D "$RUNNER_TEMP/release"; then
+            echo "::error::CI run $run no longer has its release archive (kept 14 days). Re-run that CI run, then try again."
+            exit 1
+          fi
+          bash infra/ecs/verify-release.sh "$RUNNER_TEMP/release/release.tar.gz" "$SHA" infra/ecs
+      - name: Create the GitHub Release, or check the one that exists
+        env:
+          SHA: ${{ steps.tag.outputs.sha }}
+        run: |
+          cd "$RUNNER_TEMP/release"
+          sha256sum release.tar.gz > release.tar.gz.sha256
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            # A published version never changes: an existing release must hold the very same archive.
+            mkdir existing
+            gh release download "$TAG" --repo "$GITHUB_REPOSITORY" -p release.tar.gz -D existing
+            cmp --silent release.tar.gz existing/release.tar.gz || {
+              echo "::error::Release $TAG already exists with a different archive."
+              exit 1
+            }
+            rm -rf existing
+            echo "Release $TAG already exists with this archive."
+          else
+            notes="Commit $SHA. Archive validated by CI (migrations on a clean database and the HTTP smoke test). Deploy an earlier version with the Rollback workflow."
+            gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --title "$TAG" --notes "$notes" \
+              release.tar.gz release.tar.gz.sha256
+          fi
+      - uses: actions/upload-artifact@v7
         with:
-          ref: ${{ inputs.tag }}
-          persist-credentials: false
-      - name: Back up, migrate and start the release
-        run: |
-          echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
-          export RR_IMAGE_REPO="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/room-reservation"
-          bash scripts/deploy/deploy.sh prod "${{ inputs.tag }}"
+          name: release-${{ inputs.tag }}
+          path: ${{ runner.temp }}/release/release.tar.gz
+          if-no-files-found: error
+          retention-days: 2
+
+  deploy:
+    needs: publish
+    uses: ./.github/workflows/deploy-ecs.yml
+    with:
+      artifact: release-${{ inputs.tag }}
+      sha: ${{ needs.publish.outputs.sha }}
+      label: Release ${{ inputs.tag }}
+    secrets: inherit
