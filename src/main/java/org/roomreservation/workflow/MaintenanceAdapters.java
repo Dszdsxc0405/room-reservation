@@ -58,7 +58,7 @@ class MaintenanceAdapters {
                         throw new IllegalArgumentException("The seat is retired");
                     }
                 }
-                if (action == Action.REPORT && !room.active()) throw new IllegalArgumentException("The room is retired");
+                if (action == Action.REPORT && (!room.active() || platform.retired(room.roomId(), null, at))) throw new IllegalArgumentException("The room is retired");
                 var user = platform.actor(actor).orElseThrow(() -> new SecurityException("PERMISSION_DENIED"));
                 boolean roomAdmin = platform.hasRoomGrant(actor, room.roomId(), Role.ROOM_ADMIN);
                 boolean allowed = switch (action) {

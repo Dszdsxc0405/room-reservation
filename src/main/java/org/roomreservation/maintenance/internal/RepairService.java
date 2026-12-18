@@ -186,9 +186,13 @@ final class RepairService implements MaintenancePort {
         seats.lock(resource(snapshot));
         Instant at = clock.instant();
         var recipients = policy.systemAdministrators(at).stream().distinct().toList();
-        var order = require(id, true);
+        escalateLocked(require(id, true), clock.instant(), recipients);
+    }
+
+    private RepairOrder escalateLocked(RepairOrder order, Instant at, List<String> recipients) {
         var next = order.escalateIfDue(at);
-        if (next == order) return;
+        if (next == order) return order;
+        UUID id = order.id();
         if (recipients.isEmpty()) throw new IllegalStateException("没有配置可接收升级通知的系统管理员");
         store.update(next);
         append(next, "ESCALATE", "SYSTEM", "", at);
@@ -197,6 +201,7 @@ final class RepairService implements MaintenancePort {
                     "REPAIR_OVERDUE", "REPAIR_ORDER", id.toString(), recipient,
                     "报修工单维修满 72 小时仍未完工。", at));
         }
+        return next;
     }
 
     private View mutate(UUID id, String actor, Action action, String detail,
@@ -210,7 +215,13 @@ final class RepairService implements MaintenancePort {
             // Check D before acquiring the source row lock. All M3 user writes share the resource lock.
             snapshot = require(id, false);
             policy.requireAllowed(actor, action, resource, snapshot.reporterId(), technician(snapshot), at);
+            var recipients = action == Action.COMPLETE
+                    ? policy.systemAdministrators(at).stream().distinct().toList() : List.<String>of();
             var order = require(id, true);
+            if (action == Action.COMPLETE) {
+                at = clock.instant();
+                order = escalateLocked(order, at, recipients);
+            }
             var next = transition.apply(order, at);
             if (next != order) store.update(next);
             String event = action == Action.INSPECT ? next.state().name() : action.name();

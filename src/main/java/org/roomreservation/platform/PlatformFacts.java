@@ -61,6 +61,8 @@ public interface PlatformFacts {
 
     Room schedule(Room room, Instant at);
 
+    boolean retired(String roomId, String seatId, Instant at);
+
     List<Seat> seatsAt(String roomId, Instant at);
 
     boolean seatAvailable(String roomId, String seatId, Instant start, Instant end);

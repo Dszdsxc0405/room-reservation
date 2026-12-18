@@ -1,6 +1,6 @@
 export type Role = 'STUDENT' | 'STAFF' | 'ROOM_ADMIN' | 'SYSTEM_ADMIN' | 'TECHNICIAN'
-export type Actor = { id: string; name: string; role: Role }
-export type Seat = { id: string; label: string; powerOutlet: boolean }
+export type Actor = { id: string; name: string; role: Role; kind: 'STUDENT' | 'STAFF'; roles: Role[] }
+export type Seat = { id: string; label: string; powerOutlet: boolean; active: boolean }
 export type Room = { id: string; name: string; department: string | null; seats: Seat[] }
 export type Catalogue = { rooms: Room[]; now: string; schoolZone: string }
 export type AvailableSeat = { roomId: string; seatId: string; powerOutlet: boolean }
@@ -56,7 +56,12 @@ const labels: Record<string, string> = {
   M2_APPROVAL: '整室申请获批', M3_REPAIR: '报修限制', NO_SHOW: '超时未签到',
   REPORT: '提交报修', ASSIGN: '派单', START: '开始维修', PROGRESS: '维修进度',
   COMPLETE: '提交完工', EVALUATE: '评价', ESCALATE: '超时升级', CANCEL: '撤单',
-  OPENING_CHANGE: '开放时间调整', SEAT_RETIREMENT: '座位注销',
+  OPENING_CHANGE: '开放时间调整', SEAT_RETIREMENT: '座位注销', SEAT_SUSPENSION: '座位停用',
+  ROOM_APPROVAL: '整室申请获批', REPAIR: '报修限制',
+  CREATE_ROOM: '登记教室', UPDATE_ROOM: '修改教室', CREATE_SEAT: '登记座位', UPDATE_SEAT: '修改座位',
+  GRANT_ROOM: '授予教室权限', REVOKE_ROOM: '撤销教室权限', CANCEL_PLAN: '撤销计划',
+  CLOSE: '停用教室', RESTORE: '恢复教室', HOURS: '调整开放时间', RETIRE_ROOM: '注销教室',
+  SUSPEND_SEAT: '停用座位', RESTORE_SEAT: '恢复座位', RETIRE_SEAT: '注销座位',
   ROOM_REPAIR: '教室报修', APPROVAL_OVERLAP: '与已批准的整室安排重叠',
 }
 

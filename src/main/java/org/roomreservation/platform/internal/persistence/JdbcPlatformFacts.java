@@ -134,22 +134,40 @@ public class JdbcPlatformFacts implements PlatformFacts, AuditPort, UserAccounts
     }
 
     @Override
+    public boolean retired(String roomId, String seatId, Instant at) {
+        return jdbc.queryForObject("""
+                SELECT EXISTS (SELECT FROM d_management_plan WHERE room_id=?
+                    AND seat_id IS NOT DISTINCT FROM CAST(? AS text)
+                    AND kind IN ('RETIRE_ROOM','RETIRE_SEAT') AND cancelled_at IS NULL AND effective_at<=?)
+                """, Boolean.class, roomId, seatId, Timestamp.from(at));
+    }
+
+    @Override
     public List<Seat> seatsAt(String roomId, Instant at) {
-        var retired = new java.util.HashSet<>(jdbc.queryForList("""
-                SELECT seat_id FROM d_management_plan WHERE room_id=? AND seat_id IS NOT NULL
-                AND cancelled_at IS NULL AND effective_at <= ?
+        var unavailable = new java.util.HashSet<>(jdbc.queryForList("""
+                SELECT seat_id FROM (
+                    SELECT DISTINCT ON (seat_id) seat_id, kind FROM d_management_plan
+                    WHERE room_id=? AND seat_id IS NOT NULL AND cancelled_at IS NULL AND effective_at<=?
+                    ORDER BY seat_id, effective_at DESC, sequence_no DESC
+                ) latest WHERE kind <> 'RESTORE_SEAT'
                 """, String.class, roomId, Timestamp.from(at)));
-        return seats(roomId).stream().map(s -> retired.contains(s.seatId())
+        return seats(roomId).stream().map(s -> unavailable.contains(s.seatId())
                 ? new Seat(roomId, s.seatId(), s.code(), s.powerOutlet(), false) : s).toList();
     }
 
     @Override
     public boolean seatAvailable(String roomId, String seatId, Instant start, Instant end) {
-        return seat(roomId, seatId).filter(Seat::active).isPresent() && Boolean.TRUE.equals(
-                jdbc.queryForObject("""
-                    SELECT NOT EXISTS (SELECT 1 FROM d_management_plan
-                        WHERE room_id = ? AND seat_id = ? AND cancelled_at IS NULL AND effective_at < ?)
-                    """, Boolean.class, roomId, seatId, Timestamp.from(end)));
+        if (!start.isBefore(end) || seat(roomId, seatId).filter(Seat::active).isEmpty()) return false;
+        // Evaluate the state at start and every effective change strictly inside [start, end).
+        return jdbc.queryForObject("""
+                WITH changes AS (
+                    SELECT DISTINCT ON (effective_at) effective_at,kind FROM d_management_plan
+                    WHERE room_id=? AND seat_id=? AND cancelled_at IS NULL AND effective_at < ?
+                    ORDER BY effective_at DESC, sequence_no DESC
+                )
+                SELECT NOT EXISTS (SELECT FROM changes WHERE kind <> 'RESTORE_SEAT'
+                    AND (effective_at > ? OR effective_at=(SELECT max(effective_at) FROM changes WHERE effective_at<=?)))
+                """, Boolean.class, roomId, seatId, Timestamp.from(end), Timestamp.from(start), Timestamp.from(start));
     }
 
     @Override

@@ -18,6 +18,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.roomreservation.seatbooking.SeatRestrictionPort;
 import org.roomreservation.seatbooking.internal.application.SeatAvailabilityFacts;
 import org.roomreservation.seatbooking.internal.application.SeatBookingWindow;
 import org.roomreservation.seatbooking.internal.persistence.JdbcSeatBookings.BookingRejected;
@@ -219,6 +220,31 @@ class SeatBookingPostgresIT {
             assertEquals(Rejection.OCCUPIED, failure.reason());
             return 0;
         }
+    }
+
+    @Test
+    void repairUsesPostLockTimeAndReplaysTheSameTimeout() {
+        transactions.executeWithoutResult(tx -> {
+            var id = bookings.create(student, room, "A", WINDOW).bookingId();
+            var deadline = WINDOW.start().plusSeconds(900);
+            var times = new java.util.concurrent.atomic.AtomicInteger();
+            var port = new JdbcSeatRestrictions(jdbc, new BookingCoordinationLocks(jdbc),
+                    notice -> { throw new AssertionError("not a repair cancellation"); },
+                    (booking, recipient, at) -> assertEquals(deadline.plusSeconds(1), at),
+                    () -> deadline.plusSeconds(times.getAndIncrement()));
+            var source = new SeatRestrictionPort.Source(SeatRestrictionPort.SourceType.M3_REPAIR, room);
+            var command = new SeatRestrictionPort.Apply(room, source,
+                    new SeatRestrictionPort.Target(room, "A"), null, null, "technician");
+            var first = port.apply(command);
+            assertEquals(List.of(id), first.cancelledBookingIds());
+            var replay = port.apply(command);
+            assertTrue(replay.replay());
+            assertEquals(first.cancelledBookingIds(), replay.cancelledBookingIds());
+            assertEquals("NO_SHOW", jdbc.queryForObject(
+                    "SELECT cancel_reason FROM m1_booking JOIN m1_no_show_violation USING(booking_id) WHERE booking_id=?",
+                    String.class, id));
+            tx.setRollbackOnly();
+        });
     }
 
     private int bookingCount() {

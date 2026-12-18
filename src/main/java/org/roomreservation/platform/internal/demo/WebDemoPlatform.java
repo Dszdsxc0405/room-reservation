@@ -1,22 +1,25 @@
 package org.roomreservation.platform.internal.demo;
 
-import java.time.Instant;
 import java.time.Clock;
-import org.roomreservation.platform.PlatformFacts;
+import java.time.Instant;
 import java.time.ZoneId;
 import java.util.List;
 import java.util.Optional;
 import org.roomreservation.platform.AuthenticationPort;
 import org.roomreservation.platform.DailyRoomCodeFacts;
 import org.roomreservation.platform.InboxPort;
-import org.roomreservation.platform.LockedDailyRoomCode;
+import org.roomreservation.platform.PlatformFacts;
 import org.roomreservation.platform.ResourceFactsPort;
+import org.roomreservation.platform.internal.persistence.JdbcDailyRoomCodeFacts;
+import org.roomreservation.platform.internal.persistence.JdbcRoomOperations;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.context.annotation.Import;
 import org.springframework.context.annotation.Profile;
 import org.springframework.jdbc.core.JdbcTemplate;
 
 @Configuration(proxyBeanMethods = false)
+@Import(JdbcRoomOperations.class)
 @Profile("web-demo")
 class WebDemoPlatform {
     @Bean
@@ -32,17 +35,8 @@ class WebDemoPlatform {
     }
 
     @Bean
-    DailyRoomCodeFacts webDemoCodes(ResourceFactsPort resources) {
-        return (room, start) -> {
-            var day = start.atZone(resources.schoolZone()).toLocalDate();
-            String value = room + "-" + day;
-            return new LockedDailyRoomCode() {
-                @Override public String roomId() { return room; }
-                @Override public java.time.LocalDate useDate() { return day; }
-                @Override public long revision() { return 1; }
-                @Override public boolean matches(String code) { return value.equals(code); }
-            };
-        };
+    DailyRoomCodeFacts webDemoCodes(JdbcTemplate jdbc, Clock clock) {
+        return new JdbcDailyRoomCodeFacts(jdbc, clock.getZone());
     }
 
     @Bean
@@ -62,7 +56,7 @@ class WebDemoPlatform {
                         : person.has(PlatformFacts.Role.ROOM_ADMIN) ? Role.ROOM_ADMIN
                         : person.has(PlatformFacts.Role.TECHNICIAN) ? Role.TECHNICIAN
                         : Role.valueOf(person.kind().name());
-                return new Actor(id, person.displayName(), role, person.department());
+                return new Actor(id, person.displayName(), role, person.department(), person.kind(), person.roles());
             });
         }
 
@@ -71,14 +65,14 @@ class WebDemoPlatform {
         }
 
         private Room view(PlatformFacts.Room room) {
-            var now = clock.instant();
-            return new Room(room.roomId(), room.name(), room.department(), facts.seatsAt(room.roomId(), now).stream()
-                    .filter(PlatformFacts.Seat::active)
-                    .map(s -> new Seat(s.seatId(), s.code(), s.powerOutlet())).toList());
+            return new Room(room.roomId(), room.name(), room.department(),
+                    facts.seatsAt(room.roomId(), clock.instant()).stream()
+                            .map(s -> new Seat(s.seatId(), s.code(), s.powerOutlet(), s.active())).toList());
         }
 
         @Override public List<Room> rooms() {
-            return facts.rooms().stream().filter(PlatformFacts.Room::active).map(this::view).toList();
+            return facts.rooms().stream().filter(PlatformFacts.Room::active)
+                    .filter(r -> !facts.retired(r.roomId(), null, clock.instant())).map(this::view).toList();
         }
         @Override public int personalMaxHours() { return facts.policy().personalMaxHours(); }
         @Override public int roomMaxHours() { return facts.policy().roomMaxHours(); }

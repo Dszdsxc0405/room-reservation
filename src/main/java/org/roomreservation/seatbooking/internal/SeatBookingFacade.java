@@ -45,11 +45,12 @@ final class SeatBookingFacade implements SeatBookings {
     @Override
     public List<BookingView> mine(String studentId) {
         return jdbc.query("""
-                SELECT booking_id, room_id, seat_id, starts_at, ends_at, status, checked_in_at, cancel_reason
-                FROM m1_booking WHERE student_id = ? ORDER BY starts_at DESC, booking_id LIMIT 100
+                SELECT booking_id, room_id, seat_id, starts_at, ends_at, status, checked_in_at, cancel_reason, occurred_at
+                FROM m1_booking LEFT JOIN m1_no_show_violation USING (booking_id)
+                WHERE student_id = ? ORDER BY starts_at DESC, booking_id
                 """, (rs, i) -> new BookingView(rs.getString(1), rs.getString(2), rs.getString(3),
                 rs.getTimestamp(4).toInstant(), rs.getTimestamp(5).toInstant(), rs.getString(6),
-                instant(rs.getTimestamp(7)), rs.getString(8)), studentId);
+                instant(rs.getTimestamp(7)), rs.getString(8), instant(rs.getTimestamp(9))), studentId);
     }
 
     @Override

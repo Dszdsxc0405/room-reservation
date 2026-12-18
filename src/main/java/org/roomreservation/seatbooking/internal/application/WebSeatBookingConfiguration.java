@@ -11,16 +11,19 @@ import org.roomreservation.seatbooking.SeatBookingPort;
 import org.roomreservation.seatbooking.SeatRestrictionPort;
 import org.roomreservation.seatbooking.internal.persistence.BookingCoordinationLocks;
 import org.roomreservation.seatbooking.internal.persistence.JdbcBookingLifecycleStore;
+import org.roomreservation.seatbooking.internal.persistence.JdbcBookingReminders;
 import org.roomreservation.seatbooking.internal.persistence.JdbcSeatBookings;
 import org.roomreservation.seatbooking.internal.persistence.JdbcSeatRestrictions;
 import org.roomreservation.seatbooking.internal.persistence.NoShowNoticeWriter;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.context.annotation.Import;
 import org.springframework.context.annotation.Profile;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.transaction.PlatformTransactionManager;
 
 @Configuration(proxyBeanMethods = false)
+@Import(JdbcBookingReminders.class)
 @Profile("web-demo")
 class WebSeatBookingConfiguration {
     @Bean

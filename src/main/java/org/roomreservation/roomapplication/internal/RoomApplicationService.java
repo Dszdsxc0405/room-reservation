@@ -175,11 +175,12 @@ public class RoomApplicationService implements RoomApplications {
     @Override
     @Transactional(propagation = Propagation.MANDATORY)
     public void applyManagementChange(String operationId, String roomId, String seatId, Instant effectiveAt,
-                                      Instant now, String actorId, BiPredicate<Instant, Instant> conflicts) {
+                                      Instant now, String actorId, boolean temporarySeat, BiPredicate<Instant, Instant> conflicts) {
         requireActor(actorId);
         // M2 also receives repair commands; namespace D plan IDs in its UUID operation ledger.
         UUID id = UUID.nameUUIDFromBytes(("D_PLAN:" + operationId).getBytes(StandardCharsets.UTF_8));
-        String reason = seatId == null ? Disruption.OPENING_CHANGE.name() : "SEAT_RETIREMENT:" + seatId;
+        String reason = seatId == null ? Disruption.OPENING_CHANGE.name()
+                : (temporarySeat ? "SEAT_SUSPENSION:" : "SEAT_RETIREMENT:") + seatId;
         if (!store.beginManagementChange(id, roomId, effectiveAt, actorId, reason)) return;
         for (var app : store.managementCandidates(roomId, effectiveAt, now, seatId != null)) {
             if (!conflicts.test(app.slot().start(), app.slot().end())) continue;
@@ -187,7 +188,8 @@ public class RoomApplicationService implements RoomApplications {
             if (seatId == null) {
                 invalidateApplication(app, actorId, reason, now, id);
             } else {
-                notices.enqueue(new NoticeEvent(operationId, "m2-seat-" + app.id(), "SEAT_RETIRED",
+                notices.enqueue(new NoticeEvent(operationId, "m2-seat-" + app.id(),
+                        temporarySeat ? "SEAT_SUSPENDED" : "SEAT_RETIRED",
                         "ROOM_APPLICATION", app.id().toString(), app.applicant(),
                         "整室申请保留，座位 " + seatId + " 在申请时段内不可用。", now));
             }

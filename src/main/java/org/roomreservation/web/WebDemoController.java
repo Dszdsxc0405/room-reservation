@@ -1,28 +1,35 @@
 package org.roomreservation.web;
 
-import org.roomreservation.platform.Management;
-import org.roomreservation.workflow.ManagementWorkflow;
-
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpSession;
 import java.time.Instant;
+import java.time.LocalDate;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.NoSuchElementException;
 import java.util.UUID;
 import org.roomreservation.maintenance.MaintenancePort;
 import org.roomreservation.platform.AuthenticationPort;
+import org.roomreservation.platform.DailyRoomCodeUnavailableException;
 import org.roomreservation.platform.InboxPort;
-import org.roomreservation.platform.ResourceFactsPort;
+import org.roomreservation.platform.Management;
+import org.roomreservation.platform.PlatformFacts;
 import org.roomreservation.platform.ResourceFactsPort.Actor;
 import org.roomreservation.platform.ResourceFactsPort.Role;
-import org.roomreservation.roomapplication.RoomApplications;
+import org.roomreservation.platform.ResourceFactsPort;
+import org.roomreservation.platform.RoomOperations;
 import org.roomreservation.roomapplication.RoomApplications.Application;
 import org.roomreservation.roomapplication.RoomApplications.Slot;
 import org.roomreservation.roomapplication.RoomApplications.State;
+import org.roomreservation.roomapplication.RoomApplications;
+import org.roomreservation.seatbooking.BookingReminders;
 import org.roomreservation.seatbooking.SeatBookingPort;
 import org.roomreservation.workflow.DemoClock;
+import org.roomreservation.workflow.ManagementWorkflow;
+import org.roomreservation.workflow.OperationsWorkflow;
 import org.springframework.context.annotation.Profile;
+import org.springframework.http.CacheControl;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.DeleteMapping;
@@ -42,6 +49,8 @@ import org.springframework.web.server.ResponseStatusException;
 class WebDemoController {
     private static final String ACTOR = "demo-actor";
     private final ManagementWorkflow management;
+    private final OperationsWorkflow reports;
+    private final RoomOperations operations;
     private final AuthenticationPort authentication;
     private final ResourceFactsPort facts;
     private final SeatBookingPort bookings;
@@ -49,9 +58,15 @@ class WebDemoController {
     private final MaintenancePort repairs;
     private final InboxPort inbox;
     private final DemoClock clock;
+    private final BookingReminders reminders;
 
     WebDemoController(AuthenticationPort authentication, ResourceFactsPort facts, SeatBookingPort bookings,
-                      RoomApplications applications, MaintenancePort repairs, InboxPort inbox, DemoClock clock, ManagementWorkflow management) {
+                      RoomApplications applications, MaintenancePort repairs, InboxPort inbox, DemoClock clock,
+                      RoomOperations operations, OperationsWorkflow reports,
+                      ManagementWorkflow management, BookingReminders reminders) {
+        this.reminders = reminders;
+        this.operations = operations;
+        this.reports = reports;
         this.management = management;
         this.authentication = authentication;
         this.facts = facts;
@@ -94,6 +109,7 @@ class WebDemoController {
     Map<String, Instant> advance(HttpServletRequest request, @RequestBody TimeStep step) {
         user(request);
         Instant now = clock.advance(step.minutes());
+        reminders.advance(now.minusSeconds(step.minutes() * 60L), now);
         bookings.processNoShows(100);
         return Map.of("now", now);
     }
@@ -122,14 +138,16 @@ class WebDemoController {
     }
 
     @GetMapping("/applications")
-    List<Application> applications(HttpServletRequest request) {
+    List<Application> applications(HttpServletRequest request, @RequestParam(defaultValue = "false") boolean mine) {
         var actor = user(request);
-        return switch (actor.role()) {
-            case ROOM_ADMIN -> pending(actor, State.ROOM_REVIEW);
-            case SYSTEM_ADMIN -> pending(actor, State.SYSTEM_REVIEW);
-            case STUDENT, STAFF -> applications.forApplicant(actor.id());
-            case TECHNICIAN -> List.of();
-        };
+        var roles = actor.roles();
+        boolean room = roles.contains(PlatformFacts.Role.ROOM_ADMIN);
+        boolean system = roles.contains(PlatformFacts.Role.SYSTEM_ADMIN);
+        if (mine || (!room && !system)) return applications.forApplicant(actor.id());
+        var reviews = new ArrayList<Application>();
+        if (room) reviews.addAll(pending(actor, State.ROOM_REVIEW));
+        if (system) reviews.addAll(pending(actor, State.SYSTEM_REVIEW));
+        return reviews;
     }
 
     private List<Application> pending(Actor actor, State stage) {
@@ -239,6 +257,12 @@ class WebDemoController {
         return failure(HttpStatus.CONFLICT, "CONFLICT", "编号已存在或变更与现有数据冲突");
     }
 
+    @ExceptionHandler(DailyRoomCodeUnavailableException.class)
+    ResponseEntity<Map<String, String>> unavailableCode() {
+        return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).body(Map.of(
+                "code", "ROOM_CODE_UNAVAILABLE", "message", "教室编码暂不可用，请联系管理员或稍后重试"));
+    }
+
     @ExceptionHandler(ResponseStatusException.class)
     ResponseEntity<Map<String, String>> httpError(ResponseStatusException error) {
         return failure(error.getStatusCode(), "HTTP_" + error.getStatusCode().value(), error.getReason());
@@ -285,6 +309,23 @@ class WebDemoController {
     record Review(State stage, Boolean approve) {}
     record RepairForm(UUID operationId, String roomId, String seatId, String description) {}
     record RepairAction(String technician, String detail, Boolean passed) {}
+
+    @GetMapping("/management/codes")
+    ResponseEntity<List<RoomOperations.Code>> codes(HttpServletRequest request, @RequestParam String room) {
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(operations.display(user(request).id(), room));
+    }
+
+    @GetMapping("/management/history")
+    ResponseEntity<List<RoomOperations.Entry>> history(HttpServletRequest request, @RequestParam String room,
+            @RequestParam(defaultValue = "0") int page) {
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(operations.history(user(request).id(), room, page));
+    }
+
+    @GetMapping("/management/bookings")
+    ResponseEntity<OperationsWorkflow.Report> report(HttpServletRequest request, @RequestParam String room,
+            @RequestParam LocalDate date, @RequestParam(defaultValue = "0") int page) {
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(reports.report(user(request).id(), room, date, page));
+    }
 
     @GetMapping("/management")
     Management.Snapshot management(HttpServletRequest request) {

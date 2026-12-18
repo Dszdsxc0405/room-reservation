@@ -2,6 +2,7 @@ package org.roomreservation.web;
 
 import java.util.Map;
 import java.util.NoSuchElementException;
+import org.roomreservation.platform.DailyRoomCodeUnavailableException;
 import org.roomreservation.platform.UserAccounts;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -54,6 +55,12 @@ class WebConfiguration {
         @ExceptionHandler({IllegalStateException.class, DataIntegrityViolationException.class})
         ResponseEntity<Map<String, String>> conflict(RuntimeException e) {
             return error(HttpStatus.CONFLICT, "CONFLICT", e);
+        }
+
+        @ExceptionHandler(DailyRoomCodeUnavailableException.class)
+        ResponseEntity<Map<String, String>> unavailableCode() {
+            return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).body(Map.of(
+                    "code", "ROOM_CODE_UNAVAILABLE", "message", "教室编码暂不可用，请联系管理员或稍后重试"));
         }
 
         @ExceptionHandler(CannotAcquireLockException.class)
