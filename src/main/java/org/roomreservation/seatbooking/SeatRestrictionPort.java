@@ -67,7 +67,7 @@ public interface SeatRestrictionPort {
 
     /** D passes an immutable plan ID and its coverage predicate under the room lock. */
     void applyManagementChange(String operationId, String roomId, String seatId, Instant effectiveAt,
-                               Instant now, String actorId, BiPredicate<Instant, Instant> conflicts);
+                               Instant now, String actorId, boolean temporarySeat, BiPredicate<Instant, Instant> conflicts);
 
     /** Retain history when the original D plan is withdrawn. */
     void releaseManagementChange(String operationId, String roomId, String seatId, Instant now);

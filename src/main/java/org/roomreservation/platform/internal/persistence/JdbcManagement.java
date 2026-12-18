@@ -52,7 +52,11 @@ public class JdbcManagement implements Management {
                 SELECT * FROM d_management_plan WHERE room_id=? AND cancelled_at IS NULL
                 AND effective_at > ? ORDER BY effective_at,sequence_no
                 """, JdbcPlatformFacts::plan, room.roomId(), Timestamp.from(now)).stream()).toList();
-        return new Snapshot(rooms, seats, facts.policy(), staff, grants, plans, system);
+        return new Snapshot(rooms, seats, facts.policy(), staff, grants, plans, system,
+                rooms.stream().filter(r -> !r.active() && (facts.retired(r.roomId(), null, now)
+                        || !facts.room(r.roomId()).orElseThrow().active())).map(Room::roomId).toList(),
+                seats.stream().filter(s -> !s.active() && (facts.retired(s.roomId(), s.seatId(), now)
+                        || !facts.seat(s.roomId(), s.seatId()).orElseThrow().active())).map(Seat::code).toList());
     }
 
     @Override
@@ -83,7 +87,7 @@ public class JdbcManagement implements Management {
             var status = jdbc.queryForList("SELECT status FROM d_room WHERE room_id=? FOR UPDATE",
                     String.class, required(c.roomId()));
             if (status.isEmpty()) throw new NoSuchElementException("教室不存在");
-            if ("RETIRED".equals(status.getFirst())) throw new IllegalStateException("教室已注销");
+            if ("RETIRED".equals(status.getFirst()) || facts.retired(c.roomId(), null, now)) throw new IllegalStateException("教室已注销");
         }
         Plan plan = null;
         switch (c.action()) {
@@ -127,23 +131,32 @@ public class JdbcManagement implements Management {
                         """, JdbcPlatformFacts::plan, Timestamp.from(now), required(c.planId()), c.roomId(),
                         Timestamp.from(now)).stream().findFirst().orElseThrow(() -> new IllegalStateException("计划已生效、已撤销或不存在"));
             }
-            case CLOSE, HOURS, RESTORE, RETIRE_SEAT -> {
+            case CLOSE, HOURS, RESTORE, RETIRE_ROOM, SUSPEND_SEAT, RESTORE_SEAT, RETIRE_SEAT -> {
                 Instant at = c.effectiveAt() == null ? now : c.effectiveAt().truncatedTo(ChronoUnit.MICROS);
                 if (at.isBefore(now)) throw new IllegalArgumentException("生效时间不能早于当前时间");
                 boolean hours = c.action() == Action.HOURS;
                 if (hours) hours(c);
-                boolean retirement = c.action() == Action.RETIRE_SEAT;
-                if (retirement) {
-                    requireSeat(c, now);
-                    if (jdbc.queryForObject("""
-                            SELECT EXISTS(SELECT 1 FROM d_management_plan WHERE room_id=? AND seat_id=?
+                boolean seat = switch (c.action()) {
+                    case RETIRE_SEAT, SUSPEND_SEAT, RESTORE_SEAT -> true;
+                    default -> false;
+                };
+                if (seat) requireSeat(c, now);
+                // Retirement is terminal. Resolve conflicting future plans explicitly before saving.
+                if (facts.retired(c.roomId(), null, at) || (seat && facts.retired(c.roomId(), c.seatId(), at))) {
+                    throw new IllegalStateException("该时点教室或座位已注销");
+                }
+                if ((c.action() == Action.RETIRE_ROOM || c.action() == Action.RETIRE_SEAT)
+                        && jdbc.queryForObject("""
+                            SELECT EXISTS(SELECT FROM d_management_plan WHERE room_id=?
+                                AND (CAST(? AS text) IS NULL OR seat_id=?) AND effective_at>?
                                 AND cancelled_at IS NULL)
-                            """, Boolean.class, c.roomId(), c.seatId())) throw new IllegalStateException("该座位已有注销计划");
+                            """, Boolean.class, c.roomId(), seat ? c.seatId() : null, c.seatId(), Timestamp.from(at))) {
+                    throw new IllegalStateException("请先撤销注销时点之后的计划");
                 }
                 plan = jdbc.queryForObject("""
                         INSERT INTO d_management_plan(id,room_id,seat_id,kind,effective_at,opens_at,closes_at)
                         VALUES (?,?,?,?,?,?,?) RETURNING *
-                        """, JdbcPlatformFacts::plan, id, c.roomId(), retirement ? c.seatId() : null,
+                        """, JdbcPlatformFacts::plan, id, c.roomId(), seat ? c.seatId() : null,
                         c.action().name(), Timestamp.from(at), hours ? c.opensAt() : null, hours ? c.closesAt() : null);
             }
         }
@@ -153,7 +166,8 @@ public class JdbcManagement implements Management {
     }
 
     private void requireSeat(Command c, Instant at) {
-        if (!facts.seatAvailable(c.roomId(), required(c.seatId()), at, at.plusNanos(1000))) {
+        if (facts.seat(c.roomId(), required(c.seatId())).filter(Seat::active).isEmpty()
+                || facts.retired(c.roomId(), c.seatId(), at)) {
             throw new NoSuchElementException("座位不存在或已注销");
         }
     }

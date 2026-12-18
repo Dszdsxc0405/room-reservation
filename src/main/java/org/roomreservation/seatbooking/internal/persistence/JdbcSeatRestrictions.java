@@ -44,16 +44,8 @@ public final class JdbcSeatRestrictions implements SeatRestrictionPort {
         requireTransaction();
         var source = command.source();
         var target = command.target();
+        if (source.type() == SourceType.M2_APPROVAL) locks.roomExclusive(target.roomId());
         Instant now = clock.instant().truncatedTo(ChronoUnit.MICROS);
-        if (source.type() == SourceType.M2_APPROVAL) {
-            locks.roomExclusive(target.roomId());
-            if (!command.start().isAfter(now)) {
-                throw new IllegalStateException("The approved interval has already started");
-            }
-            if (roomRepairActive(target.roomId())) {
-                throw new IllegalStateException("The room has an active repair restriction");
-            }
-        }
         var result = store.insert(storeSource(source), storeTarget(target), command.start(), command.end(), now);
         switch (result) {
             case SOURCE_CONFLICT -> throw new IllegalStateException("Restriction source already used with a different scope");
@@ -62,13 +54,28 @@ public final class JdbcSeatRestrictions implements SeatRestrictionPort {
             }
             case INSERTED -> { /* continue */ }
         }
+        // Check mutable approval conditions only for a new source, never for a replay.
+        if (source.type() == SourceType.M2_APPROVAL) {
+            if (!command.start().isAfter(now)) {
+                throw new IllegalStateException("The approved interval has already started");
+            }
+            if (roomRepairActive(target.roomId())) {
+                throw new IllegalStateException("The room has an active repair restriction");
+            }
+        }
         List<String> cancelled = new ArrayList<>();
-        for (var booking : affectedBookings(command, now)) {
+        var locked = affectedBookings(command, now);
+        // A repair may have waited on a check-in. Use the time after FOR UPDATE returns.
+        if (source.type() == SourceType.M3_REPAIR) now = clock.instant().truncatedTo(ChronoUnit.MICROS);
+        for (var booking : locked) {
             boolean overdue = !now.truncatedTo(ChronoUnit.SECONDS)
                     .isBefore(booking.start().plusSeconds(OVERDUE_AFTER_SECONDS));
             if (source.type() == SourceType.M3_REPAIR && !booking.start().isAfter(now) && overdue) {
                 // BP-02 AC-30: the timeout is settled first, with its single violation.
                 cancelForNoShow(booking, now);
+                // Keep the violation independent of the repair cancellation reason.
+                jdbc.update("INSERT INTO m1_repair_timeout (repair_id, booking_id) VALUES (?, ?)",
+                        source.id(), booking.id());
             } else {
                 cancelForSource(booking, source, command.businessOperationId(), now);
             }
@@ -79,7 +86,7 @@ public final class JdbcSeatRestrictions implements SeatRestrictionPort {
 
     @Override
     public void applyManagementChange(String operationId, String roomId, String seatId, Instant effectiveAt,
-                                      Instant now, String actorId, BiPredicate<Instant, Instant> conflicts) {
+                                      Instant now, String actorId, boolean temporarySeat, BiPredicate<Instant, Instant> conflicts) {
         requireTransaction();
         int inserted = jdbc.update("""
                 INSERT INTO m1_management_source (plan_id, room_id, seat_id, effective_at, actor_id)
@@ -105,6 +112,11 @@ public final class JdbcSeatRestrictions implements SeatRestrictionPort {
                 roomId, Timestamp.from(now), Timestamp.from(effectiveAt), seatId, seatId);
         for (var booking : candidates) {
             if (!conflicts.test(booking.start(), booking.end())) continue;
+            if (temporarySeat) {
+                cancel(booking, "SEAT_SUSPENSION", "D_SEAT_PLAN", operationId, operationId,
+                        "你的座位预约因座位停用已取消，不记违约。", now);
+                continue;
+            }
             cancel(booking, seatId == null ? "OPENING_CHANGE" : "SEAT_RETIREMENT",
                     seatId == null ? "D_ROOM_PLAN" : "D_SEAT_RETIREMENT", operationId, operationId,
                     seatId == null ? "你的座位预约因教室开放安排变更已取消，不记违约。"
@@ -215,8 +227,9 @@ public final class JdbcSeatRestrictions implements SeatRestrictionPort {
     private List<String> cancelledBy(Source source) {
         return jdbc.queryForList("""
                 SELECT booking_id FROM m1_booking WHERE cancel_source_type = ? AND cancel_source_id = ?
+                UNION ALL SELECT booking_id FROM m1_repair_timeout WHERE ? = 'M3_REPAIR' AND repair_id = ?
                 ORDER BY booking_id
-                """, String.class, source.type().name(), source.id());
+                """, String.class, source.type().name(), source.id(), source.type().name(), source.id());
     }
 
     private static JdbcSeatRestrictionStore.Source storeSource(Source source) {

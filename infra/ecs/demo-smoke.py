@@ -82,7 +82,11 @@ assert next(row for row in rows if row['id'] == impact)['cancelReason'] == 'M2_A
 assert all(row['roomId'] != 'library' for row in seats(alice, eleven))
 print('BP-06: two-stage review blocks room, cancels conflict, rejects wrong role and replays safely', flush=True)
 
-booking_code = f'library-{today}'
+call(alice, '/management/codes?room=library', expected=403)
+codes = call(room_admin, '/management/codes?room=library')
+assert len(codes) == 1 and codes[0]['useDate'] == str(today)
+booking_code = codes[0]['value']
+assert booking_code != call(system_admin, '/management/codes?room=science')[0]['value']
 assert call(alice, f'/bookings/{checked}/check-in', {'code': booking_code}, 409)['code'] == 'OUTSIDE_WINDOW'
 call(alice, '/clock', {'minutes': 5})
 assert call(alice, f'/bookings/{checked}/check-in', {'code': 'wrong'}, 409)['code'] == 'INVALID_CODE'
@@ -118,10 +122,15 @@ assert repair(alice, seat_report, 'cancel')['state'] == 'CANCELLED'
 assert 'A03' in {row['seatId'] for row in seats(alice, noon)}
 for _ in range(12):
     msgs = call(bob, '/inbox')
-    if len(msgs) >= 2:
+    if len(msgs) >= 3:
         break
     time.sleep(.5)
-assert len(msgs) == 2, msgs
+assert len(msgs) == 3, msgs
+assert sum('10 分钟' in msg['text'] for msg in msgs) == 1
+stats_url = '/management/bookings?' + urlencode({'room': 'library', 'date': today})
+call(alice, stats_url, expected=403)
+stats = call(room_admin, stats_url)
+assert (stats['total'], stats['cancelled'], stats['checkedIn'], stats['violations'], stats['checkInRate']) == (3, 2, 1, 1, .5), stats
 print('BP-07: scoped restriction, room approval cancellation, protected use, repair, source release and inbox passed', flush=True)
 
 # The web-demo session and student search must consume the same D facts.
@@ -135,3 +144,39 @@ call(room_admin, '/management', change)
 assert 'A02' in {row['seatId'] for row in seats(alice, noon, True)}
 call(room_admin, '/management', change | {'operationId': new_id(), 'powerOutlet': False})
 print('BP-03/05: management permissions and live outlet filtering passed', flush=True)
+
+# A staff member keeps applicant rights when they also have an administrative role.
+own = new_id()
+call(room_admin, '/applications', slot(14, 15) | {
+    'operationId': own, 'roomId': 'library', 'purpose': '备课'})
+assert own in {row['id'] for row in call(room_admin, '/applications?mine=true')}
+assert own in {row['id'] for row in call(room_admin, '/applications')}
+call(room_admin, f'/applications/{own}/withdraw', {})
+
+# An earlier booking gets both reminders, even when the demo clock jumps over the exact minute.
+book(alice, noon, 'A01')
+call(alice, '/clock', {'minutes': 29})
+call(alice, '/clock', {'minutes': 25})
+call(alice, '/clock', {'minutes': 1})
+for _ in range(12):
+    texts = [msg['text'] for msg in call(alice, '/inbox')]
+    if any('10 分钟' in text for text in texts):
+        break
+    time.sleep(.5)
+assert sum('将在 15 分钟' in text for text in texts) == 1, texts
+assert sum('10 分钟' in text for text in texts) == 1, texts
+
+# 12:11 to 23:55. A 00:00 booking must use tomorrow's code in the early check-in window.
+call(room_admin, '/management', {'operationId': new_id(), 'roomId': 'library', 'action': 'HOURS',
+                                 'opensAt': '00:00', 'closesAt': '22:00'})
+tomorrow = today + timedelta(days=1)
+midnight = {'start': f'{tomorrow}T00:00:00+08:00', 'end': f'{tomorrow}T01:00:00+08:00'}
+night = book(alice, midnight)['id']
+call(alice, '/clock', {'minutes': 704})
+codes = call(room_admin, '/management/codes?room=library')
+assert len(codes) == 2 and codes[0]['value'] == booking_code and codes[1]['useDate'] == str(tomorrow)
+assert call(alice, f'/bookings/{night}/check-in', {'code': booking_code}, 409)['code'] == 'INVALID_CODE'
+assert call(alice, f'/bookings/{night}/check-in', {'code': codes[1]['value']})['status'] == 'CHECKED_IN'
+call(alice, '/clock', {'minutes': 5})
+assert call(room_admin, '/management/codes?room=library') == codes[1:]
+print('BP-02/06: both reminders, cross-day code rollover and additional staff roles passed', flush=True)

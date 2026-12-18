@@ -158,6 +158,26 @@ class RepairServiceIT {
         assertEquals("tech", cutoff.find(id, "student").technician());
     }
 
+    @Test
+    void completingAtDeadlineBeforeScanEscalatesOnceAndResetsForRework() {
+        var id = UUID.randomUUID();
+        service.report(id, new SeatRef(roomId, "A01"), "student", "故障");
+        service.assign(id, "admin", "tech");
+        service.start(id, "tech");
+        when(policy.systemAdministrators(any())).thenReturn(java.util.List.of("sysadmin"));
+        var cutoff = at(NOW.plusSeconds(72 * 3600));
+        var completed = cutoff.complete(id, "tech", "刚刚完成");
+        assertTrue(completed.escalated());
+        assertEquals("COMPLETE", completed.history().getLast().action());
+        cutoff.escalateDueOrders();
+        assertEquals(1, queuedEscalations(id));
+        cutoff.inspect(id, "admin", false, "仍需返修");
+        cutoff.assign(id, "admin", "tech");
+        assertFalse(cutoff.start(id, "tech").escalated());
+        assertFalse(cutoff.complete(id, "tech", "已处理").escalated());
+        assertEquals(1, queuedEscalations(id));
+    }
+
     private int queuedEscalations(UUID id) {
         return jdbc.queryForObject("""
                 SELECT count(*) FROM d_in_app_notice WHERE subject_id = ?

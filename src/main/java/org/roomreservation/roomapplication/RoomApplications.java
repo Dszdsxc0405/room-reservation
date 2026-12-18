@@ -37,7 +37,7 @@ public interface RoomApplications {
 
     /** D passes an immutable plan ID and its coverage predicate under the room lock. */
     void applyManagementChange(String operationId, String roomId, String seatId, Instant effectiveAt,
-                               Instant now, String actorId, BiPredicate<Instant, Instant> conflicts);
+                               Instant now, String actorId, boolean temporarySeat, BiPredicate<Instant, Instant> conflicts);
 
     Application submit(UUID id, String applicant, Slot slot, String purpose);
 

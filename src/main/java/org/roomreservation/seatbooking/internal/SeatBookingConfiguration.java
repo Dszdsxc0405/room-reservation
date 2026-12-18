@@ -2,7 +2,6 @@ package org.roomreservation.seatbooking.internal;
 
 import java.time.Clock;
 import org.roomreservation.platform.DailyRoomCodeFacts;
-import org.roomreservation.platform.DailyRoomCodeUnavailableException;
 import org.roomreservation.platform.InAppNoticePort;
 import org.roomreservation.platform.NoticeEvent;
 import org.roomreservation.platform.PlatformFacts;
@@ -11,6 +10,7 @@ import org.roomreservation.seatbooking.SeatRestrictionPort;
 import org.roomreservation.seatbooking.internal.application.CheckInService;
 import org.roomreservation.seatbooking.internal.persistence.BookingCoordinationLocks;
 import org.roomreservation.seatbooking.internal.persistence.JdbcBookingLifecycleStore;
+import org.roomreservation.seatbooking.internal.persistence.JdbcBookingReminders;
 import org.roomreservation.seatbooking.internal.persistence.JdbcSeatBookings;
 import org.roomreservation.seatbooking.internal.persistence.JdbcSeatRestrictions;
 import org.roomreservation.seatbooking.internal.persistence.NoShowNoticeWriter;
@@ -19,6 +19,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.context.annotation.Import;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.scheduling.annotation.EnableScheduling;
 import org.springframework.scheduling.annotation.Scheduled;
@@ -26,6 +27,7 @@ import org.springframework.transaction.PlatformTransactionManager;
 
 /** Wires M1 onto D's public ports when the integrated application runs. */
 @Configuration(proxyBeanMethods = false)
+@Import(JdbcBookingReminders.class)
 @EnableScheduling
 @ConditionalOnProperty(name = "room-reservation.integration.enabled", havingValue = "true")
 class SeatBookingConfiguration {
@@ -56,14 +58,7 @@ class SeatBookingConfiguration {
                     var fact = codes.lockForBookingUseDate(roomId, start);
                     return fact::matches;
                 }, noShow);
-        CheckInService.CodeCheck check = (roomId, start, code, at) -> {
-            try {
-                return codes.lockForBookingUseDate(roomId, start).matches(code);
-            } catch (DailyRoomCodeUnavailableException missing) {
-                return false;
-            }
-        };
-        return new CheckInService(store, check, Clock.systemUTC());
+        return new CheckInService(store, Clock.systemUTC());
     }
 
     @Bean

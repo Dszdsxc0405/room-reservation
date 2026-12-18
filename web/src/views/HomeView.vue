@@ -31,6 +31,8 @@ const checkCodes = reactive<Record<string, string>>({})
 const bookingRows = ref<Booking[]>([])
 const seats = ref<AvailableSeat[]>()
 const selected = ref<AvailableSeat>()
+const previousSeat = ref<Booking>()
+const mine = ref(false)
 const applications = ref<Application[]>([])
 const repairs = ref<Repair[]>([])
 const messages = ref<Message[]>([])
@@ -53,8 +55,9 @@ const focusedApplication = computed(() =>
 const focusedRepair = computed(() => repairs.value.find((row) => row.id === repairFocus.value) ?? repairs.value[0])
 const workspaceName = computed(() => actor.value ? label(actor.value.role) + '工作台' : '')
 
-const canApply = computed(() => actor.value?.role === 'STUDENT' || actor.value?.role === 'STAFF')
+const canApply = computed(() => actor.value?.kind === 'STUDENT' || actor.value?.kind === 'STAFF')
 const canReview = computed(() => actor.value?.role === 'ROOM_ADMIN' || actor.value?.role === 'SYSTEM_ADMIN')
+const reviewing = computed(() => canReview.value && !mine.value)
 const canReport = computed(() => ['STUDENT', 'ROOM_ADMIN', 'SYSTEM_ADMIN'].includes(actor.value?.role ?? ''))
 const visibleTabs = computed(() => tabs.filter((tab) => {
   if (tab.id === 'management') return canReview.value
@@ -62,10 +65,36 @@ const visibleTabs = computed(() => tabs.filter((tab) => {
   if (tab.id === 'application') return canApply.value || canReview.value
   return true
 }))
-const repairSeats = computed(() => catalogue.value?.rooms.find((room) => room.id === repairForm.roomId)?.seats ?? [])
+const repairSeats = computed(() => catalogue.value?.rooms.find((room) => room.id === repairForm.roomId)?.seats.filter(seat => seat.active) ?? [])
 
 function roomName(id: string) {
   return catalogue.value?.rooms.find((room) => room.id === id)?.name ?? id
+}
+
+function seatLabel(roomId: string, seatId?: string) {
+  if (!seatId) return '整间教室'
+  return catalogue.value?.rooms.find(room => room.id === roomId)?.seats.find(s => s.id === seatId)?.label ?? seatId
+}
+
+function rebook(row: Booking) {
+  previousSeat.value = row
+  invalidateSeats()
+  slot.start = ''
+  slot.end = ''
+  slot.outlet = false
+  active.value = 'booking'
+  error.value = ''
+  notice.value = ''
+}
+
+async function switchApplications() {
+  await run(async () => {
+    mine.value = !mine.value
+    composingApplication.value = false
+    applications.value = []
+    applicationFocus.value = undefined
+    await reload()
+  })
 }
 
 function span(start: string, end: string) {
@@ -122,7 +151,7 @@ async function reload() {
   switch (active.value) {
     case 'booking':
     case 'checkin': bookingRows.value = await api<Booking[]>('/bookings'); break
-    case 'application': applications.value = await api<Application[]>('/applications'); break
+    case 'application': applications.value = await api<Application[]>(reviewing.value ? '/applications' : '/applications?mine=true'); break
     case 'repair': repairs.value = await api<Repair[]>('/repairs'); break
     case 'management':
       management.value = undefined
@@ -156,6 +185,8 @@ async function logout() {
     await api('/session', 'DELETE')
     actor.value = undefined
     clearDrafts()
+    previousSeat.value = undefined
+    mine.value = false
     seats.value = undefined
     selected.value = undefined
     bookingRows.value = []
@@ -211,7 +242,13 @@ async function search() {
     const parameters = new URLSearchParams({
       start: slotInstant(slot.start), end: slotInstant(slot.end), outlet: String(slot.outlet),
     })
+    await loadCatalogue()
     seats.value = await api<AvailableSeat[]>('/seats?' + parameters)
+    const prior = previousSeat.value
+    if (prior) {
+      selected.value = seats.value.find(seat => seat.roomId === prior.roomId && seat.seatId === prior.seatId)
+      if (!selected.value) error.value = '原座位不符合当前条件，请更换时段或另选座位。'
+    }
   })
 }
 
@@ -224,6 +261,7 @@ async function book() {
       start: slotInstant(slot.start),
       end: slotInstant(slot.end),
     })
+    previousSeat.value = undefined
     bookingFocus.value = booking.id
     invalidateSeats()
     await reload()
@@ -249,6 +287,7 @@ async function submitApplication() {
     })
     roomOperation.value = undefined
     roomForm.purpose = ''
+    mine.value = true
     applicationFocus.value = application.id
     composingApplication.value = false
     await reload()
@@ -389,6 +428,8 @@ onMounted(async () => {
           <h2>{{ pageName }}</h2>
           <div class="action-row">
             <button class="button plain" :disabled="busy" @click="refresh">刷新记录</button>
+            <button v-if="active === 'application' && canReview" class="button"
+              :disabled="busy" @click="switchApplications">{{ reviewing ? '我的申请' : '待我审批' }}</button>
             <button v-if="active === 'application' && canApply" class="button primary"
               :disabled="busy" @click="composingApplication = true">新建申请</button>
             <button v-if="active === 'repair' && canReport" class="button primary"
@@ -401,6 +442,11 @@ onMounted(async () => {
         <template v-if="active === 'booking'">
           <section class="surface">
             <div class="section-heading"><h3>查询时段</h3><span>学校时间 · 整点预约</span></div>
+            <div v-if="previousSeat" class="filter-line">
+              <strong>再订 {{ roomName(previousSeat.roomId) }} · {{ seatLabel(previousSeat.roomId, previousSeat.seatId) }}</strong>
+              <span class="muted">请选择新时段，查询后会重新核对原座位。</span>
+              <button class="button plain small" :disabled="busy" @click="previousSeat = undefined; invalidateSeats()">取消再订</button>
+            </div>
             <form class="filter-line" @submit.prevent="search" @change="invalidateSeats">
               <label class="field">开始时间 <input v-model="slot.start" type="datetime-local" step="3600" required /></label>
               <label class="field">结束时间 <input v-model="slot.end" type="datetime-local" step="3600" required /></label>
@@ -418,10 +464,10 @@ onMounted(async () => {
                   <header><h4>{{ group.room.name }}</h4><span>{{ group.room.department ?? '全校开放' }}</span></header>
                   <div class="seat-grid">
                     <button v-for="seat in group.options" :key="seat.seatId" class="seat-option" type="button"
-                      :aria-label="group.room.name + ' ' + seat.seatId + (seat.powerOutlet ? ' 有插座' : ' 无插座')"
+                      :aria-label="group.room.name + ' ' + seatLabel(seat.roomId, seat.seatId) + (seat.powerOutlet ? ' 有插座' : ' 无插座')"
                       :aria-pressed="selected?.roomId === seat.roomId && selected?.seatId === seat.seatId"
                       :disabled="busy" @click="selected = seat">
-                      <strong>{{ seat.seatId }}</strong><small>{{ seat.powerOutlet ? '有插座' : '无插座' }}</small>
+                      <strong>{{ seatLabel(seat.roomId, seat.seatId) }}</strong><small>{{ seat.powerOutlet ? '有插座' : '无插座' }}</small>
                     </button>
                   </div>
                 </section>
@@ -432,7 +478,7 @@ onMounted(async () => {
               <p v-if="!selected" class="empty">选择座位后，可在这里核对并提交。</p>
               <template v-else>
                 <div class="detail-content">
-                  <div class="detail-title"><h4>{{ roomName(selected.roomId) }}</h4><span>{{ selected.seatId }}</span></div>
+                  <div class="detail-title"><h4>{{ roomName(selected.roomId) }}</h4><span>{{ seatLabel(selected.roomId, selected.seatId) }}</span></div>
                   <dl class="facts">
                     <div><dt>使用日期</dt><dd>{{ slot.start.slice(0, 10) }}</dd></div>
                     <div><dt>使用时段</dt><dd>{{ slot.start.slice(11) }}–{{ slot.end.slice(11) }}</dd></div>
@@ -455,7 +501,7 @@ onMounted(async () => {
                   <tr v-for="row in bookingRows" :key="row.id" :class="{ 'selected-row': focusedBooking?.id === row.id }">
                     <td>
                       <button class="record-link" :aria-pressed="focusedBooking?.id === row.id"
-                        :disabled="busy" @click="bookingFocus = row.id">{{ roomName(row.roomId) }} · {{ row.seatId }}</button>
+                        :disabled="busy" @click="bookingFocus = row.id">{{ roomName(row.roomId) }} · {{ seatLabel(row.roomId, row.seatId) }}</button>
                     </td>
                     <td><strong>{{ schoolDate(row.start) }}</strong><small>{{ span(row.start, row.end) }}</small></td>
                     <td><span class="status" :data-tone="stateTone(bookingStatus(row))">{{ label(bookingStatus(row)) }}</span></td>
@@ -469,7 +515,7 @@ onMounted(async () => {
             <p v-if="!focusedBooking" class="empty">新预约会显示在这里。</p>
             <template v-else>
               <div class="detail-content">
-                <div class="detail-title"><h4>{{ roomName(focusedBooking.roomId) }}</h4><span>{{ focusedBooking.seatId }}</span></div>
+                <div class="detail-title"><h4>{{ roomName(focusedBooking.roomId) }}</h4><span>{{ seatLabel(focusedBooking.roomId, focusedBooking.seatId) }}</span></div>
                 <dl class="facts">
                   <div><dt>使用时间</dt><dd>{{ schoolDate(focusedBooking.start) }} {{ span(focusedBooking.start, focusedBooking.end) }}</dd></div>
                   <div v-if="focusedBooking.checkedInAt"><dt>签到时间</dt><dd>{{ schoolTime(focusedBooking.checkedInAt) }}</dd></div>
@@ -477,10 +523,13 @@ onMounted(async () => {
                   <div v-if="focusedBooking.violationAt"><dt>违约记录</dt><dd>{{ schoolTime(focusedBooking.violationAt) }}</dd></div>
                 </dl>
               </div>
+              <div class="detail-footer">
+                <button class="button" :disabled="busy" @click="rebook(focusedBooking)">用此座位重新预约</button>
+              </div>
               <form v-if="focusedBooking.status === 'ACTIVE' && !focusedBooking.checkedInAt"
                 class="detail-footer form-body" @submit.prevent="checkIn(focusedBooking.id)">
                 <label class="field">教室使用日编码 <input v-model="checkCodes[focusedBooking.id]" required autocomplete="off" /></label>
-                <small class="muted">演示编码 <code>{{ focusedBooking.roomId }}-{{ schoolDate(focusedBooking.start) }}</code></small>
+                <small class="muted">请查看教室现场屏幕，输入 {{ schoolDate(focusedBooking.start) }} 的编码。</small>
                 <button class="button primary" :disabled="busy">确认签到</button>
               </form>
             </template>
@@ -489,8 +538,8 @@ onMounted(async () => {
 
         <div v-else-if="active === 'application'" class="workspace-grid">
           <section class="surface records">
-            <div class="section-heading"><h3>{{ canReview ? '待我审批' : '我的整室申请' }}</h3><span>{{ applications.length }} 条记录</span></div>
-            <p v-if="!applications.length" class="empty">{{ canReview ? '当前没有待审批的申请。' : '当前没有整室申请。' }}</p>
+            <div class="section-heading"><h3>{{ reviewing ? '待我审批' : '我的整室申请' }}</h3><span>{{ applications.length }} 条记录</span></div>
+            <p v-if="!applications.length" class="empty">{{ reviewing ? '当前没有待审批的申请。' : '当前没有整室申请。' }}</p>
             <div v-else class="table-scroll">
               <table>
                 <thead><tr><th scope="col">申请教室</th><th scope="col">使用时间</th><th scope="col">状态</th></tr></thead>
@@ -499,7 +548,7 @@ onMounted(async () => {
                     <td>
                       <button class="record-link" :aria-pressed="focusedApplication?.id === row.id && !composingApplication"
                         :disabled="busy" @click="applicationFocus = row.id; composingApplication = false">{{ roomName(row.slot.roomId) }}</button>
-                      <small>{{ canReview ? actorName(row.applicant) : row.purpose }}</small>
+                      <small>{{ reviewing ? actorName(row.applicant) : row.purpose }}</small>
                     </td>
                     <td><strong>{{ schoolDate(row.slot.start) }}</strong><small>{{ span(row.slot.start, row.slot.end) }}</small></td>
                     <td><span class="status" :data-tone="stateTone(row.state)">{{ label(row.state) }}</span></td>
@@ -536,10 +585,10 @@ onMounted(async () => {
                     <div><dt>申请用途</dt><dd>{{ focusedApplication.purpose }}</dd></div>
                     <div v-if="focusedApplication.reason && !focusedApplication.reason.startsWith('REVIEW_')">
                       <dt>处理原因</dt><dd>{{ label(focusedApplication.reason) }}</dd></div>
-                    <div v-if="focusedApplication.unavailableSeats.length"><dt>不可用座位</dt><dd>{{ focusedApplication.unavailableSeats.join('、') }}</dd></div>
+                    <div v-if="focusedApplication.unavailableSeats.length"><dt>不可用座位</dt><dd>{{ focusedApplication.unavailableSeats.map(id => seatLabel(focusedApplication!.slot.roomId, id)).join('、') }}</dd></div>
                   </dl>
                 </div>
-                <div v-if="canReview" class="detail-footer action-row">
+                <div v-if="reviewing" class="detail-footer action-row">
                   <button class="button primary" :disabled="busy" @click="review(focusedApplication, true)">
                     {{ focusedApplication.state === 'ROOM_REVIEW' ? '初审通过' : '终审通过' }}</button>
                   <button class="button danger" :disabled="busy" @click="review(focusedApplication, false)">驳回申请</button>
@@ -563,7 +612,7 @@ onMounted(async () => {
                   <tr v-for="row in repairs" :key="row.id" :class="{ 'selected-row': focusedRepair?.id === row.id && !composingRepair }">
                     <td><button class="record-link" :aria-pressed="focusedRepair?.id === row.id && !composingRepair"
                       :disabled="busy" @click="repairFocus = row.id; composingRepair = false">
-                      {{ roomName(row.resource.roomId) }} · {{ row.resource.seatId ?? '整间教室' }}</button>
+                      {{ roomName(row.resource.roomId) }} · {{ seatLabel(row.resource.roomId, row.resource.seatId) }}</button>
                       <small>{{ row.description }}</small></td>
                     <td>{{ row.technician ? actorName(row.technician) : '未派单' }}</td>
                     <td><span class="status" :data-tone="stateTone(row.state)">{{ label(row.state) }}</span>
@@ -598,7 +647,7 @@ onMounted(async () => {
               <template v-else>
                 <div class="detail-content">
                   <div class="detail-title"><h4>{{ roomName(focusedRepair.resource.roomId) }}</h4>
-                    <span>{{ focusedRepair.resource.seatId ?? '整间教室' }}</span></div>
+                    <span>{{ seatLabel(focusedRepair.resource.roomId, focusedRepair.resource.seatId) }}</span></div>
                   <dl class="facts">
                     <div><dt>报修人</dt><dd>{{ actorName(focusedRepair.reporter) }}</dd></div>
                     <div><dt>故障描述</dt><dd>{{ focusedRepair.description }}</dd></div>
@@ -614,7 +663,7 @@ onMounted(async () => {
                     </ol>
                   </details>
                 </div>
-                <div v-if="(actor.role === 'ROOM_ADMIN' && ['REPORTED', 'REWORK_REQUIRED', 'AWAITING_ACCEPTANCE'].includes(focusedRepair.state)) ||
+                <div v-if="(actor.roles.includes('ROOM_ADMIN') && ['REPORTED', 'REWORK_REQUIRED', 'AWAITING_ACCEPTANCE'].includes(focusedRepair.state)) ||
                   (actor.id === focusedRepair.technician && ['ASSIGNED', 'REPAIRING'].includes(focusedRepair.state)) ||
                   (actor.id === focusedRepair.reporter && (focusedRepair.state === 'ACCEPTED' ||
                     (focusedRepair.round === 0 && ['REPORTED', 'ASSIGNED'].includes(focusedRepair.state))))"
@@ -624,7 +673,7 @@ onMounted(async () => {
                     <textarea v-model="repairDetail[focusedRepair.id]" rows="2" />
                   </label>
                   <div class="action-row">
-                    <button v-if="actor.role === 'ROOM_ADMIN' && ['REPORTED', 'REWORK_REQUIRED'].includes(focusedRepair.state)"
+                    <button v-if="actor.roles.includes('ROOM_ADMIN') && ['REPORTED', 'REWORK_REQUIRED'].includes(focusedRepair.state)"
                       class="button primary" :disabled="busy" @click="repairAction(focusedRepair, 'assign')">派给演示维修员</button>
                     <button v-if="actor.id === focusedRepair.technician && focusedRepair.state === 'ASSIGNED'"
                       class="button primary" :disabled="busy" @click="repairAction(focusedRepair, 'start')">开始维修</button>
@@ -632,7 +681,7 @@ onMounted(async () => {
                       <button class="button primary" :disabled="busy || !repairDetail[focusedRepair.id]?.trim()" @click="repairAction(focusedRepair, 'complete')">提交完工</button>
                       <button class="button" :disabled="busy || !repairDetail[focusedRepair.id]?.trim()" @click="repairAction(focusedRepair, 'progress')">登记进度</button>
                     </template>
-                    <template v-if="actor.role === 'ROOM_ADMIN' && focusedRepair.state === 'AWAITING_ACCEPTANCE'">
+                    <template v-if="actor.roles.includes('ROOM_ADMIN') && focusedRepair.state === 'AWAITING_ACCEPTANCE'">
                       <button class="button primary" :disabled="busy || !repairDetail[focusedRepair.id]?.trim()" @click="repairAction(focusedRepair, 'inspect', true)">验收通过</button>
                       <button class="button danger" :disabled="busy || !repairDetail[focusedRepair.id]?.trim()" @click="repairAction(focusedRepair, 'inspect', false)">退回维修</button>
                     </template>

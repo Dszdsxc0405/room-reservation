@@ -101,6 +101,7 @@ class CrossModuleHttpIT {
             jdbc.update("DELETE FROM d_audit_log WHERE module = 'D' AND subject_id = ?", id);
             jdbc.update("DELETE FROM d_management_operation WHERE operation_id = ?", id);
         }
+        jdbc.update("DELETE FROM d_daily_room_code WHERE room_id = ?", room);
         removeResources();
         jdbc.update("DELETE FROM d_user_role WHERE user_id = ?", deputy);
         jdbc.update("DELETE FROM d_user WHERE user_id = ?", deputy);
@@ -383,6 +384,76 @@ class CrossModuleHttpIT {
                 json.writeValueAsString(Map.of("roomId", room, "seatId", "S1", "description", "插座损坏")), 400);
         assertFalse(call("GET", "/api/rooms/" + room, "student1", null, 200)
                 .get("seats").get(0).get("active").asBoolean());
+    }
+
+    @Test
+    void defaultApiUsesThePublishedCodeAndShowsOnlyOwnViolationTime() throws Exception {
+        String url = "/api/management/codes?room=" + room;
+        String code = text(call("GET", url, "roomadmin", null, 200).get(0).get("value"));
+        jdbc.update("""
+                INSERT INTO m1_booking (booking_id,student_id,room_id,seat_id,starts_at,ends_at,use_local_date,
+                    created_at,status,cancel_reason,cancelled_at)
+                SELECT ? || seat,'student1',?,seat,now() - interval '1 minute',now() + interval '59 minutes',
+                    (now() AT TIME ZONE 'Asia/Shanghai')::date,now() - interval '1 hour',
+                    CASE WHEN seat='S1' THEN 'ACTIVE' ELSE 'CANCELLED' END,
+                    CASE WHEN seat='S2' THEN 'NO_SHOW' END, CASE WHEN seat='S2' THEN now() END
+                FROM (VALUES ('S1'),('S2')) AS fixture(seat)
+                """, room, room);
+        jdbc.update("INSERT INTO m1_no_show_violation VALUES (?,now())", room + "S2");
+        var check = call("POST", "/api/bookings/" + room + "S1/check-in", "student1",
+                json.writeValueAsString(Map.of("code", code)), 200);
+        assertEquals("CHECKED_IN", text(check.get("result")));
+        var mine = call("GET", "/api/bookings", "student1", null, 200);
+        boolean found = false;
+        for (var row : mine) {
+            if ((room + "S2").equals(text(row.get("bookingId")))) found = !row.get("violationAt").isNull();
+        }
+        assertTrue(found);
+        assertFalse(call("GET", "/api/bookings", "student2", null, 200).toString().contains(room + "S2"));
+    }
+
+    @Test
+    void suspensionAndRestorationRespectHalfOpenIntervalsAndWithdrawal() throws Exception {
+        manage("roomadmin", "SUSPEND_SEAT", Map.of("roomId", room, "seatId", "S1",
+                "effectiveAt", at(10).toString()), 200);
+        manage("roomadmin", "RESTORE_SEAT", Map.of("roomId", room, "seatId", "S1",
+                "effectiveAt", at(12).toString()), 200);
+        String restore = operations.getLast();
+        assertFalse(roomSeats("student1", 9, 11).contains("S1"));
+        assertTrue(roomSeats("student1", 9, 10).contains("S1"));
+        String after = book("student1", "S1", 12, 13, 201);
+        manage("roomadmin", "CANCEL_PLAN", Map.of("roomId", room, "planId", restore), 200);
+        assertEquals("CANCELLED", bookingStatus(after));
+        assertEquals("SEAT_SUSPENSION", jdbc.queryForObject(
+                "SELECT cancel_reason FROM m1_booking WHERE booking_id=?", String.class, after));
+    }
+
+    @Test
+    void retirementPreservesPagedStatisticsAndRechecksRoomPermission() throws Exception {
+        String url = "/api/management/bookings?room=" + room + "&date=" + tomorrow + "&page=1";
+        call("GET", "/api/management/codes?room=" + room, "student1", null, 403);
+        call("GET", "/api/management/codes?room=" + room, "roomadmin", null, 200);
+        jdbc.update("""
+                INSERT INTO m1_booking (booking_id,student_id,room_id,seat_id,starts_at,ends_at,
+                    use_local_date,created_at,status,cancel_reason,cancelled_at)
+                SELECT ? || n,'student1',?,'S1',?,?,?,now(),'CANCELLED','REPAIR',now()
+                FROM generate_series(1,50) n
+                """, room, room, java.sql.Timestamp.from(at(9)), java.sql.Timestamp.from(at(10)), tomorrow);
+        book("student1", "S2", 12, 13, 201);
+        manage("roomadmin", "RETIRE_ROOM", Map.of("roomId", room), 200);
+        manage("roomadmin", "RESTORE", Map.of("roomId", room), 409);
+        assertTrue(roomSeats("student1", 13, 14).isEmpty());
+        var result = call("GET", url, "roomadmin", null, 200);
+        assertEquals(51, result.get("total").asInt());
+        assertEquals(51, result.get("cancelled").asInt());
+        assertTrue(result.get("checkInRate").isNull());
+        assertEquals(1, result.get("rows").size());
+        String history = "/api/management/history?room=" + room;
+        assertEquals(1, call("GET", history, "roomadmin", null, 200).size());
+        manage("sysadmin", "REVOKE_ROOM", Map.of("roomId", room, "userId", "roomadmin", "role", "ROOM_ADMIN"), 200);
+        call("GET", url, "roomadmin", null, 403);
+        call("GET", history, "roomadmin", null, 403);
+        call("GET", url, "sysadmin", null, 200);
     }
 
     private String command(String action, Map<String, ?> fields) {

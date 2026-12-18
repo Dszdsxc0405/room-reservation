@@ -8,8 +8,9 @@ import java.util.Optional;
 /** D-owned identity, resource and policy facts consumed by the business modules. */
 public interface ResourceFactsPort {
     enum Role { STUDENT, STAFF, ROOM_ADMIN, SYSTEM_ADMIN, TECHNICIAN }
-    record Actor(String id, String name, Role role, String department) {}
-    record Seat(String id, String label, boolean powerOutlet) {}
+    record Actor(String id, String name, Role role, String department, PlatformFacts.UserKind kind,
+                 java.util.Set<PlatformFacts.Role> roles) {}
+    record Seat(String id, String label, boolean powerOutlet, boolean active) {}
     record Room(String id, String name, String department, List<Seat> seats) {
         public Room { seats = List.copyOf(seats); }
     }

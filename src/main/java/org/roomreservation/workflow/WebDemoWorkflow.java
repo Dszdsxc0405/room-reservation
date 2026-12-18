@@ -8,6 +8,7 @@ import org.roomreservation.maintenance.MaintenancePort;
 import org.roomreservation.maintenance.MaintenancePort.Action;
 import org.roomreservation.maintenance.MaintenancePort.Resource;
 import org.roomreservation.maintenance.MaintenancePort.SeatRef;
+import org.roomreservation.platform.AuditPort;
 import org.roomreservation.platform.PlatformFacts;
 import org.roomreservation.platform.ResourceFactsPort;
 import org.roomreservation.platform.ResourceFactsPort.Role;
@@ -34,11 +35,10 @@ class WebDemoWorkflow {
         return new RoomApplicationDependencies.Policy() {
             @Override
             public RoomApplicationDependencies.Eligibility eligibility(String id, RoomApplications.Slot slot) {
-                var actor = facts.actor(id).orElseThrow(() -> new SecurityException("账号不可用"));
-                var kind = switch (actor.role()) {
+                var actor = platform.actor(id).orElseThrow(() -> new SecurityException("账号不可用"));
+                var kind = switch (actor.kind()) {
                     case STUDENT -> RoomApplicationDependencies.ApplicantKind.STUDENT;
                     case STAFF -> RoomApplicationDependencies.ApplicantKind.STAFF;
-                    default -> RoomApplicationDependencies.ApplicantKind.OTHER;
                 };
                 var room = facts.room(slot.roomId());
                 return new RoomApplicationDependencies.Eligibility(kind, actor.department(), room.isPresent(),
@@ -97,6 +97,9 @@ class WebDemoWorkflow {
             public void requireAllowed(String actor, Action action, Resource resource, String reporter,
                                        String technician, Instant at) {
                 var room = facts.room(resource.roomId()).orElseThrow(() -> new IllegalArgumentException("教室不存在"));
+                if (action == Action.REPORT && platform.retired(room.id(), null, at)) {
+                    throw new IllegalArgumentException("教室已注销");
+                }
                 if (resource instanceof SeatRef seat
                         && (platform.seat(room.id(), seat.seatId()).isEmpty()
                         || (action == Action.REPORT && !platform.seatAvailable(room.id(), seat.seatId(),
@@ -169,9 +172,9 @@ class WebDemoWorkflow {
     }
 
     @Bean
-    MaintenanceDependencies.Audit webRepairAudit() {
-        // F can supply a durable, transactional implementation through this existing port.
-        return (order, action, actor, at) -> { };
+    MaintenanceDependencies.Audit webRepairAudit(AuditPort audit) {
+        return (order, action, actor, at) ->
+                audit.record("M3", "REPAIR_ORDER", order.toString(), action, actor, at);
     }
 
     private static boolean hasRole(ResourceFactsPort facts, String actor, Role role) {

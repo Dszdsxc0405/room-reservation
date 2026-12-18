@@ -43,7 +43,7 @@ public class ManagementWorkflow {
     public Snapshot execute(String actor, Command command) {
         if (command.action() == null) throw new IllegalArgumentException("请选择操作");
         switch (command.action()) {
-            case CLOSE, HOURS, RESTORE, RETIRE_SEAT, CANCEL_PLAN, CREATE_SEAT, UPDATE_SEAT, UPDATE_ROOM ->
+            case CLOSE, HOURS, RESTORE, RETIRE_ROOM, SUSPEND_SEAT, RESTORE_SEAT, RETIRE_SEAT, CANCEL_PLAN, CREATE_SEAT, UPDATE_SEAT, UPDATE_ROOM ->
                     seats.lock(new SeatRestrictionPort.Target(command.roomId(), null));
             default -> { }
         }
@@ -51,17 +51,22 @@ public class ManagementWorkflow {
         var plan = management.save(actor, command, now);
         if (plan != null) {
             boolean withdrawing = command.action() == Action.CANCEL_PLAN;
-            if (withdrawing) {
+            boolean restoring = plan.kind() == Action.RESTORE || plan.kind() == Action.RESTORE_SEAT;
+            if (withdrawing && !restoring) {
                 seats.releaseManagementChange(plan.id(), plan.roomId(), plan.seatId(), now);
             }
             // Cancelling a future restoration or extension may itself narrow availability.
-            if (!withdrawing || plan.kind() == Action.RESTORE || plan.kind() == Action.HOURS) {
+            boolean narrows = withdrawing ? restoring : !restoring;
+            if (plan.kind() == Action.HOURS || narrows) {
+                boolean temporarySeat = plan.kind() == Action.SUSPEND_SEAT || plan.kind() == Action.RESTORE_SEAT;
                 BiPredicate<Instant, Instant> conflicts = plan.seatId() == null
                         ? (start, end) -> !facts.isOpen(plan.roomId(), start, end)
-                        : (start, end) -> end.isAfter(plan.effectiveAt());
+                        : (start, end) -> !facts.seatAvailable(plan.roomId(), plan.seatId(), start, end);
                 String op = command.operationId().toString();
-                seats.applyManagementChange(op, plan.roomId(), plan.seatId(), plan.effectiveAt(), now, actor, conflicts);
-                applications.applyManagementChange(op, plan.roomId(), plan.seatId(), plan.effectiveAt(), now, actor, conflicts);
+                seats.applyManagementChange(op, plan.roomId(), plan.seatId(), plan.effectiveAt(), now, actor,
+                        temporarySeat, conflicts);
+                applications.applyManagementChange(op, plan.roomId(), plan.seatId(), plan.effectiveAt(), now, actor,
+                        temporarySeat, conflicts);
             }
         }
         return management.read(actor, now);
