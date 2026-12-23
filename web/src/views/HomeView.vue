@@ -359,7 +359,7 @@ onMounted(async () => {
         <h1>自习室预约系统</h1>
         <p>查找学习座位、预约整间教室，或跟进报修处理。</p>
       </div>
-      <p class="cover-footer">教学验收环境</p>
+      <p class="cover-footer">教学验收环境-test</p>
     </section>
     <section class="sign-in-side">
       <form class="sign-in-form" @submit.prevent="login">
