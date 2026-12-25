@@ -86,7 +86,8 @@ public final class JdbcSeatRestrictions implements SeatRestrictionPort {
 
     @Override
     public void applyManagementChange(String operationId, String roomId, String seatId, Instant effectiveAt,
-                                      Instant now, String actorId, boolean temporarySeat, BiPredicate<Instant, Instant> conflicts) {
+                                      Instant now, String actorId, boolean temporarySeat, boolean roomClosure,
+                                      BiPredicate<Instant, Instant> conflicts) {
         requireTransaction();
         int inserted = jdbc.update("""
                 INSERT INTO m1_management_source (plan_id, room_id, seat_id, effective_at, actor_id)
@@ -112,6 +113,11 @@ public final class JdbcSeatRestrictions implements SeatRestrictionPort {
                 roomId, Timestamp.from(now), Timestamp.from(effectiveAt), seatId, seatId);
         for (var booking : candidates) {
             if (!conflicts.test(booking.start(), booking.end())) continue;
+            if (roomClosure) {
+                cancel(booking, "ROOM_CLOSURE", "D_ROOM_PLAN", operationId, operationId,
+                        "你的座位预约因教室停用已取消，不记违约。", now);
+                continue;
+            }
             if (temporarySeat) {
                 cancel(booking, "SEAT_SUSPENSION", "D_SEAT_PLAN", operationId, operationId,
                         "你的座位预约因座位停用已取消，不记违约。", now);

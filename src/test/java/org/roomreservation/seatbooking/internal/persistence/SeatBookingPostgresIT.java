@@ -247,6 +247,26 @@ class SeatBookingPostgresIT {
         });
     }
 
+    @Test
+    void roomClosureRecordsItsOwnCancellationReasonAndNotice() {
+        transactions.executeWithoutResult(tx -> {
+            var id = bookings.create(student, room, "A", WINDOW).bookingId();
+            var messages = new java.util.ArrayList<String>();
+            var port = new JdbcSeatRestrictions(jdbc, new BookingCoordinationLocks(jdbc),
+                    notice -> {
+                        messages.add(notice.content());
+                        return 1L;
+                    },
+                    (booking, recipient, at) -> { throw new AssertionError("not a no-show"); }, now::get);
+            port.applyManagementChange(UUID.randomUUID().toString(), room, null, NOW, NOW,
+                    "admin", false, true, (start, end) -> true);
+            assertEquals("ROOM_CLOSURE", jdbc.queryForObject(
+                    "SELECT cancel_reason FROM m1_booking WHERE booking_id = ?", String.class, id));
+            assertEquals(List.of("你的座位预约因教室停用已取消，不记违约。"), messages);
+            tx.setRollbackOnly();
+        });
+    }
+
     private int bookingCount() {
         return jdbc.queryForObject("SELECT count(*) FROM m1_booking WHERE room_id = ?", Integer.class, room);
     }
