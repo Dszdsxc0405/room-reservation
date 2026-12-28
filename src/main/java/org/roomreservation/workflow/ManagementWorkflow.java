@@ -63,8 +63,10 @@ public class ManagementWorkflow {
                         ? (start, end) -> !facts.isOpen(plan.roomId(), start, end)
                         : (start, end) -> !facts.seatAvailable(plan.roomId(), plan.seatId(), start, end);
                 String op = command.operationId().toString();
+                boolean roomClosure = plan.kind() == Action.CLOSE || plan.kind() == Action.RETIRE_ROOM
+                        || (withdrawing && plan.kind() == Action.RESTORE);
                 seats.applyManagementChange(op, plan.roomId(), plan.seatId(), plan.effectiveAt(), now, actor,
-                        temporarySeat, conflicts);
+                        temporarySeat, roomClosure, conflicts);
                 applications.applyManagementChange(op, plan.roomId(), plan.seatId(), plan.effectiveAt(), now, actor,
                         temporarySeat, conflicts);
             }
